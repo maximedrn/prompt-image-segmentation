@@ -4,11 +4,7 @@ from typing import Final
 
 from stateless.effect import throw, throws
 
-from app.application.capabilities import (
-    MaskDilator,
-    MaskRefiner,
-    ObjectDetector,
-)
+from app.application.capabilities import MaskDilator
 from app.application.effects import (
     Detect,
     Refine,
@@ -18,6 +14,7 @@ from app.application.effects import (
     need_object_detector,
     need_segmentation_policy,
 )
+from app.application.jobs import ProgressReporter
 from app.application.policies import (
     ResolvedOptions,
     SegmentationPolicy,
@@ -28,6 +25,7 @@ from app.domain import (
     BBox,
     Detection,
     DeviceExhausted,
+    JobStage,
     MaskArray,
     NoDetection,
     PersonPayload,
@@ -169,6 +167,7 @@ def segment(
     prompt: Prompt,
     person: PersonPayload | None = None,
     options: SegmentOptions = _DEFAULT_OPTIONS,
+    report: ProgressReporter | None = None,
 ) -> SegmentEffect:
     """Detect, refine, filter, shape and score one image.
 
@@ -180,22 +179,29 @@ def segment(
     :type person: app.domain.PersonPayload | None
     :param options: What this caller asked of this segmentation.
     :type options: app.application.policies.SegmentOptions
+    :param report: Optional observer of the running stages.
+    :type report: app.application.jobs.ProgressReporter | None
     :returns: The effect producing the shaped, scored result.
     :rtype: app.application.effects.SegmentEffect
     """
-    detector: ObjectDetector = yield from need_object_detector()
-    refiner: MaskRefiner = yield from need_mask_refiner()
+    detect: Detect = throws(DeviceExhausted)(
+        (yield from need_object_detector()).detect
+    )
+    refine: Refine = throws(DeviceExhausted)(
+        (yield from need_mask_refiner()).refine
+    )
     dilator: MaskDilator = yield from need_mask_dilator()
     policy: SegmentationPolicy = yield from need_segmentation_policy()
     resolved: ResolvedOptions = resolve_options(options, policy)
 
-    detect: Detect = throws(DeviceExhausted)(detector.detect)
-    refine: Refine = throws(DeviceExhausted)(refiner.refine)
-
+    if report is not None:
+        report(JobStage.DETECTING)
     boxes, detection_scores = yield from detect(image, prompt)
     if not boxes:
         yield from throw(NoDetection(prompt=prompt.text))
 
+    if report is not None:
+        report(JobStage.REFINING)
     masks, mask_scores = yield from refine(image, boxes)
     scored: tuple[Detection, ...] = _score_detections(
         boxes, detection_scores, mask_scores

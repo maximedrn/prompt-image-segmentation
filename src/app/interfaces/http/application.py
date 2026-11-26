@@ -19,12 +19,13 @@ from starlette.concurrency import run_in_threadpool
 
 from app import __version__
 from app.application.capabilities import JobStore
-from app.application.jobs import JobPayload, JobResult
+from app.application.jobs import JobPayload, JobResult, ProgressReporter
 from app.application.policies import WebhookPolicy
 from app.application.use_cases.process_job import Segmenter, consume
 from app.bootstrap import Application, SegmentOutcome, build
 from app.domain import (
     DeviceExhausted,
+    JobStage,
     NoDetection,
     PersonPayload,
     Prompt,
@@ -133,11 +134,13 @@ def _segmenter(wired: Application) -> Segmenter:
     :rtype: app.application.use_cases.process_job.Segmenter
     """
 
-    def run(payload: JobPayload) -> JobResult:
+    def run(payload: JobPayload, report: ProgressReporter) -> JobResult:
         """Run one payload to a result.
 
         :param payload: What the caller submitted.
         :type payload: app.application.jobs.JobPayload
+        :param report: Observer of the running stages.
+        :type report: app.application.jobs.ProgressReporter
         :returns: The body, or the failure code that stopped it.
         :rtype: app.application.jobs.JobResult
         """
@@ -147,7 +150,12 @@ def _segmenter(wired: Application) -> Segmenter:
             wired.analyse_faces(source) if payload.person_mode else None
         )
         outcome: SegmentOutcome = wired.segment(
-            payload.backend, source, prompt, person, payload.options
+            payload.backend,
+            source,
+            prompt,
+            person,
+            payload.options,
+            report=report,
         )
         match outcome:
             case NoDetection():
@@ -155,6 +163,7 @@ def _segmenter(wired: Application) -> Segmenter:
             case DeviceExhausted():
                 return JobResult(error=ErrorCode.OUT_OF_MEMORY)
             case SegmentedImage():
+                report(JobStage.ENCODING)
                 return JobResult(
                     body=SegmentSchema.of(
                         result=outcome,

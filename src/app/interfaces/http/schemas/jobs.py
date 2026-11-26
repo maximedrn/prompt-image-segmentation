@@ -5,7 +5,7 @@ from typing import Final, Self, final
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.jobs.results import SegmentSchema
-from app.domain import Job, JobState
+from app.domain import Job, JobProgress, JobState
 from app.interfaces.http.constants import JobField, OpenApiKey
 
 _EXAMPLE_IDENTIFIER: Final[str] = "0d9a1c1e-3f4b-4e2a-9c8d-7b6a5e4f3d2c"
@@ -42,6 +42,10 @@ class JobSchema(BaseModel):
     )
     created_at: float
     updated_at: float
+    progress: JobProgress | None = Field(
+        default=None,
+        description="Latest work stage and completed stage count, when known.",
+    )
     error: str | None = Field(
         default=None, description="Failure code, when the state is failed."
     )
@@ -76,6 +80,7 @@ class JobSchema(BaseModel):
             state=job.state,
             created_at=job.created_at,
             updated_at=job.updated_at,
+            progress=job.progress,
             error=job.error,
             result=result,
             queue_position=queue_position,

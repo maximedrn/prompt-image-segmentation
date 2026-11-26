@@ -1,10 +1,13 @@
 """Transitions of the job lifecycle."""
 
 from dataclasses import replace
+from typing import Final
 
 from app.domain.errors import IllegalTransition
-from app.domain.jobs.models import Job
-from app.domain.jobs.types import JobState
+from app.domain.jobs.models import Job, JobMilestone
+from app.domain.jobs.types import JobStage, JobState
+
+_STAGES: Final[tuple[JobStage, ...]] = tuple(JobStage)
 
 
 def queued(identifier: str, at: float) -> Job:
@@ -42,6 +45,32 @@ def _moved(job: Job, state: JobState, at: float, error: str | None) -> Job:
     return replace(job, state=state, updated_at=at, error=error)
 
 
+def advance(job: Job, stage: JobStage, at: float) -> Job:
+    """Record the next stage of a running job once.
+
+    :param job: Current job snapshot.
+    :type job: Job
+    :param stage: The stage the worker is about to enter.
+    :type stage: JobStage
+    :param at: Wall-clock seconds of the milestone.
+    :type at: float
+    :returns: The advanced snapshot or the original for an invalid move.
+    :rtype: Job
+    """
+    index: int = len(job.milestones)
+    if (
+        job.state is not JobState.RUNNING
+        or index >= len(_STAGES)
+        or stage is not _STAGES[index]
+    ):
+        return job
+    return replace(
+        job,
+        updated_at=at,
+        milestones=(*job.milestones, JobMilestone(stage=stage, at=at)),
+    )
+
+
 def start(job: Job, at: float) -> Job:
     """Claim a queued job for a worker.
 
@@ -60,7 +89,9 @@ def start(job: Job, at: float) -> Job:
             state=job.state,
             attempted=JobState.RUNNING,
         )
-    return _moved(job, JobState.RUNNING, at, None)
+    return advance(
+        _moved(job, JobState.RUNNING, at, None), JobStage.PREPARING, at
+    )
 
 
 def succeed(job: Job, at: float) -> Job:
@@ -132,4 +163,11 @@ def cancel(job: Job, at: float) -> Job:
     return _moved(job, JobState.CANCELLED, at, None)
 
 
-__all__: list[str] = ["cancel", "fail", "queued", "start", "succeed"]
+__all__: list[str] = [
+    "advance",
+    "cancel",
+    "fail",
+    "queued",
+    "start",
+    "succeed",
+]

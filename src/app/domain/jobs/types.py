@@ -14,4 +14,14 @@ class JobState(StrEnum):
     CANCELLED = "cancelled"
 
 
-__all__: list[str] = ["JobState"]
+@unique
+class JobStage(StrEnum):
+    """The ordered work stages of one segmentation."""
+
+    PREPARING = "preparing"
+    DETECTING = "detecting"
+    REFINING = "refining"
+    ENCODING = "encoding"
+
+
+__all__: list[str] = ["JobStage", "JobState"]

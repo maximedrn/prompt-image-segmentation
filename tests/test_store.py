@@ -31,7 +31,17 @@ from app.application.capabilities import JobStore
 from app.application.jobs import IdempotentRequest, JobPayload, JobResult
 from app.application.jobs.results import SegmentSchema
 from app.application.policies import JobBackend, JobPolicy, SegmentOptions
-from app.domain import Admission, Job, JobState, cancel, queued, start, succeed
+from app.domain import (
+    Admission,
+    Job,
+    JobStage,
+    JobState,
+    advance,
+    cancel,
+    queued,
+    start,
+    succeed,
+)
 from app.infrastructure.jobs import build_store
 from app.infrastructure.jobs.hashing import request_hash
 from app.infrastructure.jobs.store import RedisJobStore, connect
@@ -181,13 +191,17 @@ def test_the_result_appears_only_once_the_job_is_terminal(
         job: Job = queued("staged", ACCEPTED_AT)
         await store.enqueue(job, _payload())
 
-        running: Job = start(job, STARTED_AT)
+        running: Job = advance(
+            start(job, STARTED_AT), JobStage.DETECTING, STARTED_AT
+        )
         await store.write(running)
         midway: tuple[Job, JobResult | None] | None = await store.read(
             "staged"
         )
         assert midway is not None
         assert midway[0].state is JobState.RUNNING
+        assert midway[0].milestones == running.milestones
+        assert midway[0].progress == running.progress
         assert midway[1] is None
 
         body: SegmentSchema = segment_body()

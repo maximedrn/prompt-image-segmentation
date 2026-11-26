@@ -27,9 +27,9 @@ from app.domain.errors import (
 )
 from app.domain.jobs.admission import Admission
 from app.domain.jobs.constants import Lifecycle
-from app.domain.jobs.models import Job
-from app.domain.jobs.rules import cancel, fail, queued, start, succeed
-from app.domain.jobs.types import JobState
+from app.domain.jobs.models import Job, JobMilestone, JobProgress
+from app.domain.jobs.rules import advance, cancel, fail, queued, start, succeed
+from app.domain.jobs.types import JobStage, JobState
 from app.domain.person.constants import AgeBands, PersonRules
 from app.domain.person.models import PersonPayload
 from app.domain.person.rules import age_range, certainly_adult
@@ -78,6 +78,9 @@ __all__: list[str] = [
     "InvalidPrompt",
     "JobStoreUnavailable",
     "Job",
+    "JobMilestone",
+    "JobProgress",
+    "JobStage",
     "JobState",
     "Lifecycle",
     "MaskArray",
@@ -97,6 +100,7 @@ __all__: list[str] = [
     "UnknownBackend",
     "UploadTooLarge",
     "above_confidence",
+    "advance",
     "age_range",
     "bbox_from_mask",
     "binarize",

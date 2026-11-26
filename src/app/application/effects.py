@@ -12,6 +12,7 @@ from app.application.capabilities import (
     MaskRefiner,
     ObjectDetector,
 )
+from app.application.jobs import ProgressReporter
 from app.application.policies import SegmentationPolicy, SegmentOptions
 from app.domain import (
     DeviceExhausted,
@@ -63,13 +64,25 @@ type Refine = Callable[
 
 
 type WiredSegment = Callable[
-    [SourceImage, Prompt, PersonPayload | None, SegmentOptions],
+    [
+        SourceImage,
+        Prompt,
+        PersonPayload | None,
+        SegmentOptions,
+        ProgressReporter | None,
+    ],
     Effect[Never, SegmentFailure, SegmentedImage],
 ]
 """The segmentation use case once every capability has been supplied."""
 
 type CaughtSegment = Callable[
-    [SourceImage, Prompt, PersonPayload | None, SegmentOptions],
+    [
+        SourceImage,
+        Prompt,
+        PersonPayload | None,
+        SegmentOptions,
+        ProgressReporter | None,
+    ],
     Success[SegmentedImage | SegmentFailure],
 ]
 """The same, with the error channel turned into a returned value."""

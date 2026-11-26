@@ -5,6 +5,7 @@ from app.application.jobs.models import (
     IdempotentRequest,
     JobPayload,
     JobResult,
+    ProgressReporter,
 )
 
 __all__: list[str] = [
@@ -12,5 +13,6 @@ __all__: list[str] = [
     "IdempotentRequest",
     "JobPayload",
     "JobResult",
+    "ProgressReporter",
     "WorkerLog",
 ]

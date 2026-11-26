@@ -198,7 +198,7 @@ def _run(
     image: SourceImage = SourceImage(
         pixels=np.zeros((IMAGE_SIZE, IMAGE_SIZE, 3), dtype=np.uint8)
     )
-    return run(wired(image, Prompt.parse(PROMPT), None, options))
+    return run(wired(image, Prompt.parse(PROMPT), None, options, None))
 
 
 def test_success_path_needs_no_model() -> None:

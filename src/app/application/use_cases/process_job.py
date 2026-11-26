@@ -14,20 +14,29 @@ from logging import Logger, getLogger
 from time import time
 from typing import Final
 
-from anyio import to_thread
+from anyio import from_thread, to_thread
 
 from app.application.capabilities import JobNotifier, JobStore
 from app.application.jobs import (
     JobFailure,
     JobPayload,
     JobResult,
+    ProgressReporter,
     WorkerLog,
 )
-from app.domain import Job, fail, start, succeed
+from app.domain import (
+    Job,
+    JobStage,
+    JobStoreUnavailable,
+    advance,
+    fail,
+    start,
+    succeed,
+)
 
 _logger: Final[Logger] = getLogger(__name__)
 
-type Segmenter = Callable[[JobPayload], JobResult]
+type Segmenter = Callable[[JobPayload, ProgressReporter], JobResult]
 """Turns one payload into the answer it deserves, failures included."""
 
 
@@ -84,8 +93,34 @@ async def process(
     """
     running: Job = start(job, time())
     await store.write(running)
+
+    async def publish(stage: JobStage) -> None:
+        """Persist a milestone on the store's event loop.
+
+        :param stage: Stage reached by inference.
+        :type stage: app.domain.JobStage
+        """
+        nonlocal running
+        if (advanced := advance(running, stage, time())) is running:
+            return
+        running = advanced
+        try:
+            await store.write(running)
+        except JobStoreUnavailable:
+            _logger.warning(WorkerLog.progress_failed, job.identifier)
+
+    def report(stage: JobStage) -> None:
+        """Transfer a synchronous milestone to the event loop.
+
+        :param stage: Stage reached by inference.
+        :type stage: app.domain.JobStage
+        """
+        from_thread.run(publish, stage)
+
     try:
-        result: JobResult = await to_thread.run_sync(segmenter, payload)
+        result: JobResult = await to_thread.run_sync(
+            segmenter, payload, report
+        )
     # A defect still has to leave a terminal state behind, or the caller
     # polls a job that will never move again.
     except Exception:

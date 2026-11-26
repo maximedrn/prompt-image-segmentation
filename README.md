@@ -159,6 +159,19 @@ With `person_mode=true` the same body carries one extra field:
 
 The same bodies, pushed as the job moves, closing on a terminal state. Carries the Basic credentials on the upgrade request, so it suits server-to-server callers; polling remains for anything that cannot hold a connection.
 
+Both the WebSocket and `GET /jobs/{identifier}` expose `progress` once work starts. The stages are `preparing`, `detecting` (Grounding DINO), `refining` (SAM 2 and mask post-processing) and `encoding`. When refinement starts, `progress` has this shape.
+
+```json
+{
+  "stage": "refining",
+  "sequence": 3,
+  "completed": 2,
+  "total": 4
+}
+```
+
+`completed` counts finished stages. It reaches `total` when the result is stored successfully. A new connection receives the current snapshot, then any later milestones in order, including stages that pass between two server reads.
+
 ```bash
 websocat -H "Authorization: Basic $(printf 'user:pass' | base64)" \
     ws://localhost:7860/jobs/<identifier>/events

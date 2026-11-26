@@ -27,6 +27,7 @@ class WorkerLog:
     webhook_failed: ClassVar[str] = "Webhook for %s could not be sent"
     job_raised: ClassVar[str] = "Job %s raised"
     job_defect: ClassVar[str] = "Job %s ended in a defect"
+    progress_failed: ClassVar[str] = "Could not store progress for job %s"
 
 
 __all__: list[str] = ["JobFailure", "WorkerLog"]

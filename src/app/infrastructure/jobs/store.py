@@ -35,13 +35,20 @@ from typing import Self, final
 
 from coredis import PureToken, Redis
 from coredis.exceptions import RedisError
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.jobs import JobPayload, JobResult
 from app.application.jobs.results import SegmentSchema
 from app.application.policies import JobPolicy, SegmentOptions
 from app.application.jobs import IdempotentRequest
-from app.domain import Admission, Job, JobState, JobStoreUnavailable
+from app.domain import (
+    Admission,
+    Job,
+    JobMilestone,
+    JobStage,
+    JobState,
+    JobStoreUnavailable,
+)
 from app.infrastructure.imaging.types import TextEncoding
 from app.infrastructure.jobs.constants import Claiming, JobKeys
 
@@ -145,6 +152,9 @@ class _JobDocument(BaseModel):
     created_at: float
     updated_at: float
     error: str | None = None
+    milestones: tuple[JobMilestone, ...] = Field(
+        default=(), max_length=len(JobStage)
+    )
 
     @classmethod
     def of(cls, job: Job) -> Self:
@@ -161,6 +171,7 @@ class _JobDocument(BaseModel):
             created_at=job.created_at,
             updated_at=job.updated_at,
             error=job.error,
+            milestones=job.milestones,
         )
 
     def job(self) -> Job:
@@ -175,6 +186,7 @@ class _JobDocument(BaseModel):
             created_at=self.created_at,
             updated_at=self.updated_at,
             error=self.error,
+            milestones=self.milestones,
         )
 
 

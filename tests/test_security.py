@@ -21,7 +21,7 @@ from httpx import Response
 from PIL import Image as PilImage
 
 from app.application.jobs import JobResult
-from app.domain import Job, JobState, queued, start, succeed
+from app.domain import Job, JobStage, JobState, advance, queued, start, succeed
 from app.interfaces.http.application import create_app
 from app.interfaces.http.auth import socket_authorised
 from app.interfaces.http.constants import (
@@ -356,6 +356,48 @@ def test_the_event_socket_streams_transitions_then_closes(
         with pytest.raises(WebSocketDisconnect) as raised:
             socket.receive_json()
     assert raised.value.code == NORMAL_CLOSE
+
+
+def test_event_socket_reports_fast_stages_and_resumes_at_latest(
+    client: TestClient,
+) -> None:
+    """Stages that finish between reads still arrive in order."""
+    store: FakeStore = FakeStore()
+    job: Job = queued(JOB_ID, 1000.0)
+    store.jobs[JOB_ID] = (job, None)
+    client.app.state.store = (
+        store  # pyright: ignore[reportAttributeAccessIssue]
+    )
+    running: Job = start(job, 1001.0)
+    for stage in (JobStage.DETECTING, JobStage.REFINING, JobStage.ENCODING):
+        running = advance(running, stage, 1001.0)
+
+    with client.websocket_connect(
+        f"/jobs/{JOB_ID}/events", headers=_basic()
+    ) as socket:
+        first: JobSchema = JobSchema.model_validate(socket.receive_json())
+        assert first.progress is None
+        store.jobs[JOB_ID] = (running, None)
+
+        for sequence, stage in enumerate(JobStage, start=1):
+            update: JobSchema = JobSchema.model_validate(socket.receive_json())
+            assert update.state is JobState.RUNNING
+            assert update.progress is not None
+            assert update.progress.stage is stage
+            assert update.progress.sequence == sequence
+            assert update.progress.completed == sequence - 1
+            assert update.result is None
+
+    with client.websocket_connect(
+        f"/jobs/{JOB_ID}/events", headers=_basic()
+    ) as socket:
+        resumed: JobSchema = JobSchema.model_validate(socket.receive_json())
+        assert resumed.progress == running.progress
+        store.jobs[JOB_ID] = (succeed(running, 1002.0), JobResult())
+        done: JobSchema = JobSchema.model_validate(socket.receive_json())
+        assert done.state is JobState.SUCCEEDED
+        assert done.progress is not None
+        assert done.progress.completed == done.progress.total
 
 
 def test_an_image_past_the_pixel_ceiling_is_refused() -> None:

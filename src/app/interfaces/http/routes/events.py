@@ -11,7 +11,7 @@ from asyncio import sleep
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.application.capabilities import JobStore
-from app.domain import JobState
+from app.domain import Job
 from app.interfaces.http.auth import socket_authorised
 from app.interfaces.http.constants import (
     HttpRoute,
@@ -30,7 +30,7 @@ events_router: APIRouter = APIRouter(tags=[OpenApiTag.segmentation])
 async def _stream(
     websocket: WebSocket, store: JobStore, identifier: str
 ) -> None:
-    """Push each new state of one job until it stops moving.
+    """Push a job's state and milestones until it stops moving.
 
     :param websocket: The accepted connection.
     :type websocket: fastapi.WebSocket
@@ -39,7 +39,7 @@ async def _stream(
     :param identifier: Job to follow.
     :type identifier: str
     """
-    reported: JobState | None = None
+    reported: Job | None = None
     # Deliberate: see SocketRules.poll_seconds - the server polls so the client
     # does not have to.
     while True:  # pylint: disable=while-used
@@ -47,13 +47,25 @@ async def _stream(
             await websocket.close(code=SocketRules.policy_violation)
             return
         job, result = found
-        if job.state is not reported:
+        if reported is not None:
+            end: int = len(job.milestones) - int(not job.terminal)
+            for index in range(len(reported.milestones), end):
+                await websocket.send_json(
+                    JobSchema.of(job.at_milestone(index)).model_dump(
+                        mode=Serialisation.json_mode
+                    )
+                )
+        if (
+            reported is None
+            or job.state is not reported.state
+            or job.milestones != reported.milestones
+        ):
             await websocket.send_json(
                 JobSchema.of(job, result=body_of(result)).model_dump(
                     mode=Serialisation.json_mode
                 )
             )
-            reported = job.state
+            reported = job
         if job.terminal:
             await websocket.close(code=SocketRules.normal_close)
             return

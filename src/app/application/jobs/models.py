@@ -5,11 +5,16 @@ answers, the connection is gone and nothing can be asked of the caller
 again, so everything the worker needs has to be here.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import final
 
 from app.application.jobs.results import SegmentSchema
 from app.application.policies import SegmentOptions
+from app.domain import JobStage
+
+type ProgressReporter = Callable[[JobStage], None]
+"""Reports entry into a stage from the inference thread."""
 
 
 @final
@@ -74,4 +79,9 @@ class JobResult:
     error: str | None = None
 
 
-__all__: list[str] = ["IdempotentRequest", "JobPayload", "JobResult"]
+__all__: list[str] = [
+    "IdempotentRequest",
+    "JobPayload",
+    "JobResult",
+    "ProgressReporter",
+]

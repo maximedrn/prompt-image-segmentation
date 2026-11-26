@@ -20,13 +20,19 @@ from typing import Final, final
 
 import pytest
 
-from app.application.jobs import JobFailure, JobPayload, JobResult
+from app.application.jobs import (
+    JobFailure,
+    JobPayload,
+    JobResult,
+    ProgressReporter,
+)
 from app.application.jobs.results import SegmentSchema
 from app.application.policies import SegmentOptions
 from app.application.use_cases.process_job import Segmenter, process
 from app.domain import (
     IllegalTransition,
     Job,
+    JobStage,
     JobState,
     cancel,
     fail,
@@ -46,6 +52,7 @@ IDENTIFIER: Final[str] = "job-1"
 #: assertions name them rather than repeating the strings.
 INVALID_IMAGE: Final[str] = "invalid_image"
 NO_DETECTION: Final[str] = "no_detection"
+FULL_STAGE_COUNT: Final[int] = 4
 
 
 @final
@@ -142,10 +149,17 @@ def test_a_job_walks_from_queued_to_succeeded() -> None:
     assert running.state is JobState.RUNNING
     assert running.created_at == ACCEPTED_AT
     assert running.updated_at == STARTED_AT
+    assert running.progress is not None
+    assert running.progress.stage is JobStage.PREPARING
+    assert not running.progress.completed
+    assert running.progress.total == FULL_STAGE_COUNT
 
     done: Job = succeed(running, FINISHED_AT)
     assert done.state is JobState.SUCCEEDED
     assert done.terminal is True
+    assert done.progress is not None
+    assert done.progress.completed == done.progress.total
+    assert done.progress.sequence > running.progress.sequence
 
 
 def test_a_job_cannot_be_claimed_twice() -> None:
@@ -183,22 +197,35 @@ def test_success_is_recorded_with_its_body() -> None:
     store: RecordingStore = RecordingStore()
     body: SegmentSchema = segment_body()
 
-    def segmenter(payload: JobPayload) -> JobResult:
+    def segmenter(payload: JobPayload, report: ProgressReporter) -> JobResult:
         """Answer with a fixed body.
 
         :param payload: Ignored.
         :type payload: app.application.jobs.JobPayload
+        :param report: Records the fixture's observed stages.
+        :type report: app.application.jobs.ProgressReporter
         :returns: The fixed body.
         :rtype: app.application.jobs.JobResult
         """
         del payload
+        report(JobStage.DETECTING)
+        report(JobStage.REFINING)
+        report(JobStage.REFINING)
+        report(JobStage.ENCODING)
         return JobResult(body=body)
 
     _run_process(store, segmenter)
 
     states: list[JobState] = [job.state for job, _ in store.writes]
-    assert states == [JobState.RUNNING, JobState.SUCCEEDED]
-    assert store.writes[0][1] is None
+    assert states == [JobState.RUNNING] * FULL_STAGE_COUNT + [
+        JobState.SUCCEEDED
+    ]
+    observed: list[JobStage] = []
+    for job, result in store.writes[:-1]:
+        assert job.progress is not None
+        observed.append(job.progress.stage)
+        assert result is None
+    assert observed == list(JobStage)
     assert store.writes[-1][1] is not None
     assert store.writes[-1][1].body == body
 
@@ -207,15 +234,18 @@ def test_a_named_failure_fails_the_job_rather_than_succeeding_it() -> None:
     """No detection is an outcome, and it is not a success."""
     store: RecordingStore = RecordingStore()
 
-    def segmenter(payload: JobPayload) -> JobResult:
+    def segmenter(payload: JobPayload, report: ProgressReporter) -> JobResult:
         """Answer with a named failure.
 
         :param payload: Ignored.
         :type payload: app.application.jobs.JobPayload
+        :param report: Records that the detector started.
+        :type report: app.application.jobs.ProgressReporter
         :returns: The failure.
         :rtype: app.application.jobs.JobResult
         """
         del payload
+        report(JobStage.DETECTING)
         return JobResult(error=NO_DETECTION)
 
     _run_process(store, segmenter)
@@ -223,20 +253,25 @@ def test_a_named_failure_fails_the_job_rather_than_succeeding_it() -> None:
     final_job: Job = store.writes[-1][0]
     assert final_job.state is JobState.FAILED
     assert final_job.error == NO_DETECTION
+    assert final_job.progress is not None
+    assert final_job.progress.stage is JobStage.DETECTING
+    assert final_job.progress.completed < final_job.progress.total
 
 
 def test_a_defect_still_leaves_a_terminal_state() -> None:
     """A raising worker must not leave a job polled forever."""
     store: RecordingStore = RecordingStore()
 
-    def segmenter(payload: JobPayload) -> JobResult:
+    def segmenter(payload: JobPayload, report: ProgressReporter) -> JobResult:
         """Fail the way a defect does.
 
         :param payload: Ignored.
         :type payload: app.application.jobs.JobPayload
+        :param report: Ignored.
+        :type report: app.application.jobs.ProgressReporter
         :raises RuntimeError: Always.
         """
-        del payload
+        del payload, report
         raise RuntimeError("the accelerator caught fire")
 
     with pytest.raises(RuntimeError):
