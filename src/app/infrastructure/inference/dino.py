@@ -16,6 +16,7 @@ from transformers import (
 from transformers.models.grounding_dino.modeling_grounding_dino import (
     GroundingDinoObjectDetectionOutput,
 )
+from transformers.processing_utils import ImagesKwargs
 
 from app.application.policies import DetectionPolicy
 from app.domain import PixelBox, Prompt, SourceImage
@@ -44,7 +45,7 @@ def _caption(prompt: Prompt) -> str:
     lowered: str = prompt.text.lower()
     if lowered.endswith(DetectorDefaults.caption_terminator):
         return lowered
-    return f"{lowered}{DetectorDefaults.caption_terminator}"
+    return lowered + DetectorDefaults.caption_terminator
 
 
 @final
@@ -99,6 +100,9 @@ class GroundingDinoDetector:
                 images=image.pixels,
                 text=_caption(prompt),
                 return_tensors=fmt,  # pyright: ignore[reportCallIssue]
+                images_kwargs=ImagesKwargs(
+                    size=DetectorDefaults.input_size.copy()
+                ),
             )
             device: TorchDevice = get_device()
             dtype: TorchDtype = get_model_dtype()

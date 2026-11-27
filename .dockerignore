@@ -19,6 +19,7 @@
 cspell.json
 examples/
 tests/
+tools/lint/
 
 # Documentation.
 *.md

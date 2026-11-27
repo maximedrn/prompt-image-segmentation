@@ -1,6 +1,8 @@
 """Capabilities the queue needs: somewhere to keep work, someone to tell."""
 
 from abc import abstractmethod
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Protocol, runtime_checkable
 
 from app.application.jobs import IdempotentRequest, JobPayload, JobResult
@@ -113,6 +115,28 @@ class JobStore(Protocol):
         """
 
 
+type JobChangeWaiter = Callable[[], Awaitable[None]]
+
+
+@runtime_checkable
+class JobUpdates(Protocol):
+    """Optional notifications for changes to a stored job."""
+
+    @abstractmethod
+    def watch(
+        self, identifier: str
+    ) -> AbstractAsyncContextManager[JobChangeWaiter]:
+        """Subscribe before reading the current state of a job.
+
+        The waiter can also wake after a timeout to recover lost updates.
+
+        :param identifier: Job to watch.
+        :type identifier: str
+        :returns: A scoped waiter for the next change.
+        :rtype: contextlib.AbstractAsyncContextManager[JobChangeWaiter]
+        """
+
+
 @runtime_checkable
 class JobNotifier(Protocol):
     """Tells a caller its job is done, without being asked."""
@@ -135,4 +159,9 @@ class JobNotifier(Protocol):
         """
 
 
-__all__: list[str] = ["JobNotifier", "JobStore"]
+__all__: list[str] = [
+    "JobChangeWaiter",
+    "JobNotifier",
+    "JobStore",
+    "JobUpdates",
+]

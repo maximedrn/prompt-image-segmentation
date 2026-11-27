@@ -4,10 +4,18 @@
 instance, and the annotation is what says so.
 """
 
-from typing import ClassVar, final
+from enum import StrEnum, unique
+from typing import ClassVar, Literal, final
 
 from app.application.policies import JobBackend
-from app.settings.types import AuthMode
+
+
+@unique
+class AuthMode(StrEnum):
+    """How the API authenticates callers."""
+
+    BASIC = "basic"
+    NONE = "none"
 
 
 @final
@@ -131,4 +139,34 @@ class Defaults:
     MAX_TRACKED_CLIENTS: ClassVar[int] = 10_000
 
 
-__all__: list[str] = ["Defaults", "EnvVar"]
+@final
+class SettingsFile:
+    """How Pydantic reads the local settings file."""
+
+    path: ClassVar[str] = ".env"
+    encoding: ClassVar[str] = "utf-8"
+    extra: ClassVar[Literal["ignore"]] = "ignore"
+
+
+@final
+class SettingsText:
+    """Messages for invalid service configuration."""
+
+    credentials_required: ClassVar[str] = (
+        "AUTH_MODE=basic requires SEGMENTATION_USERNAME and "
+        "SEGMENTATION_PASSWORD. Set AUTH_MODE=none to serve "
+        "without authentication, deliberately."
+    )
+    signing_secret_length: ClassVar[str] = (
+        "WEBHOOK_SIGNING_SECRET must be at least {minimum} characters. "
+        "Leave it empty to serve without webhooks."
+    )
+
+
+__all__: list[str] = [
+    "Defaults",
+    "EnvVar",
+    "AuthMode",
+    "SettingsFile",
+    "SettingsText",
+]

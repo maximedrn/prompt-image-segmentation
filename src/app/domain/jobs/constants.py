@@ -1,9 +1,29 @@
 """Literals of the job lifecycle."""
 
 from dataclasses import dataclass
+from enum import StrEnum, unique
 from typing import ClassVar, final
 
-from app.domain.jobs.types import JobState
+
+@unique
+class JobState(StrEnum):
+    """Where a job is in its life."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+@unique
+class JobStage(StrEnum):
+    """The ordered work stages of one segmentation."""
+
+    PREPARING = "preparing"
+    DETECTING = "detecting"
+    REFINING = "refining"
+    ENCODING = "encoding"
 
 
 @final
@@ -18,4 +38,4 @@ class Lifecycle:
     })
 
 
-__all__: list[str] = ["Lifecycle"]
+__all__: list[str] = ["Lifecycle", "JobStage", "JobState"]

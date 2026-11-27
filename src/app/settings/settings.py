@@ -15,7 +15,7 @@ from app.application.policies import (
     UploadPolicy,
     WebhookPolicy,
 )
-from app.settings.constants import Defaults, EnvVar
+from app.settings.constants import Defaults, EnvVar, SettingsFile, SettingsText
 from app.settings.types import AuthMode
 
 
@@ -24,7 +24,9 @@ class Settings(BaseSettings):
     """Validated environment configuration."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=SettingsFile.path,
+        env_file_encoding=SettingsFile.encoding,
+        extra=SettingsFile.extra,
     )
 
     auth_mode: AuthMode = Field(
@@ -139,11 +141,7 @@ class Settings(BaseSettings):
         if self.auth_mode is AuthMode.BASIC and not (
             self.segmentation_username and self.segmentation_password
         ):
-            raise ValueError(
-                "AUTH_MODE=basic requires SEGMENTATION_USERNAME and "
-                "SEGMENTATION_PASSWORD. Set AUTH_MODE=none to serve "
-                "without authentication, deliberately."
-            )
+            raise ValueError(SettingsText.credentials_required)
         return self
 
     @model_validator(mode="after")
@@ -163,9 +161,9 @@ class Settings(BaseSettings):
         length: int = len(self.webhook_signing_secret)
         if 0 < length < Defaults.MINIMUM_WEBHOOK_SECRET_LENGTH:
             raise ValueError(
-                "WEBHOOK_SIGNING_SECRET must be at least "
-                f"{Defaults.MINIMUM_WEBHOOK_SECRET_LENGTH} characters. "
-                "Leave it empty to serve without webhooks."
+                SettingsText.signing_secret_length.format(
+                    minimum=Defaults.MINIMUM_WEBHOOK_SECRET_LENGTH
+                )
             )
         return self
 

@@ -7,10 +7,16 @@ answering a status a socket cannot carry.
 """
 
 from asyncio import sleep
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, suppress
+from functools import partial
 
+from anyio import create_task_group
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
 from app.application.capabilities import JobStore
+from app.application.capabilities.jobs import JobChangeWaiter, JobUpdates
 from app.domain import Job
 from app.interfaces.http.auth import socket_authorised
 from app.interfaces.http.constants import (
@@ -27,8 +33,22 @@ from app.settings import Settings
 events_router: APIRouter = APIRouter(tags=[OpenApiTag.segmentation])
 
 
+@asynccontextmanager
+async def _watch(
+    store: JobStore, identifier: str
+) -> AsyncGenerator[JobChangeWaiter]:
+    if isinstance(store, JobUpdates):
+        async with store.watch(identifier) as wait:
+            yield wait
+    else:
+        yield partial(sleep, SocketRules.poll_seconds)
+
+
 async def _stream(
-    websocket: WebSocket, store: JobStore, identifier: str
+    websocket: WebSocket,
+    store: JobStore,
+    identifier: str,
+    wait: JobChangeWaiter,
 ) -> None:
     """Push a job's state and milestones until it stops moving.
 
@@ -38,10 +58,10 @@ async def _stream(
     :type store: app.application.capabilities.JobStore
     :param identifier: Job to follow.
     :type identifier: str
+    :param wait: Waiter for the next update.
+    :type wait: app.application.capabilities.jobs.JobChangeWaiter
     """
     reported: Job | None = None
-    # Deliberate: see SocketRules.poll_seconds - the server polls so the client
-    # does not have to.
     while True:  # pylint: disable=while-used
         if (found := await store.read(identifier)) is None:
             await websocket.close(code=SocketRules.policy_violation)
@@ -69,7 +89,7 @@ async def _stream(
         if job.terminal:
             await websocket.close(code=SocketRules.normal_close)
             return
-        await sleep(SocketRules.poll_seconds)
+        await wait()
 
 
 @events_router.websocket(HttpRoute.job_events)
@@ -89,18 +109,28 @@ async def job_events(websocket: WebSocket, identifier: str) -> None:
     if not socket_authorised(websocket.headers, settings):
         await websocket.close(code=SocketRules.policy_violation)
         return
-    # Budgeted like any other request: without this a caller can hold
-    # open as many subscriptions as it likes, each one polling the store
-    # four times a second for as long as the job lives.
+    # Budget subscriptions like other requests.
     if not within_rate_limit(websocket):
         await websocket.close(code=SocketRules.try_again_later)
         return
     await websocket.accept()
-    try:
-        await _stream(websocket, websocket.app.state.store, identifier)
-    except WebSocketDisconnect:
-        # The caller left, which is an ordinary end to a subscription.
-        return
+    store: JobStore = websocket.app.state.store
+    async with create_task_group() as tasks:
+
+        async def forward() -> None:
+            """Release the connection when the job or socket closes."""
+            with suppress(WebSocketDisconnect):
+                async with _watch(store, identifier) as wait:
+                    await _stream(websocket, store, identifier, wait)
+            tasks.cancel_scope.cancel()
+
+        tasks.start_soon(forward)
+        # Receive disconnects even while no stage is being published.
+        while (  # pylint: disable=while-used
+            websocket.client_state is WebSocketState.CONNECTED
+        ):
+            await websocket.receive()
+        tasks.cancel_scope.cancel()
 
 
 __all__: list[str] = ["events_router", "job_events"]

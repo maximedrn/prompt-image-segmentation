@@ -17,7 +17,7 @@ store at all.
 # calls them, which is what ``allow-global-unused-variables`` flags.
 # pylint: disable=unused-variable
 
-from asyncio import run
+from asyncio import run, wait_for
 from dataclasses import replace
 from collections.abc import Awaitable, Callable
 from os import environ
@@ -150,6 +150,30 @@ def _scenario(
                 await client.flushdb()
 
     run(main())
+
+
+def test_redis_watcher_wakes_on_a_committed_update() -> None:
+    """One write wakes both watchers and makes the new state readable."""
+
+    async def scenario(store: JobStore) -> None:
+        """Subscribe before changing an admitted job."""
+        assert isinstance(store, RedisJobStore)
+        job: Job = queued(FIRST_JOB, ACCEPTED_AT)
+        running: Job = start(job, STARTED_AT)
+        await store.enqueue(job, _payload())
+        async with (
+            store.watch(FIRST_JOB) as first,
+            store.watch(FIRST_JOB) as second,
+        ):
+            await store.write(running)
+            await wait_for(first(), timeout=0.5)
+            await wait_for(second(), timeout=0.5)
+            snapshot: tuple[Job, JobResult | None] | None = await store.read(
+                FIRST_JOB
+            )
+            assert snapshot == (running, None)
+
+    _scenario(scenario, JobBackend.REDIS)
 
 
 @BOTH_BACKENDS

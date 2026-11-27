@@ -1,10 +1,50 @@
 """Fixed arguments and pinned checkpoints of the model adapters."""
 
 from dataclasses import dataclass
+from enum import StrEnum, unique
 from typing import ClassVar, final
 
 from app.domain import AgeBand
-from app.infrastructure.inference.types import FaceModelSource, ModelSource
+
+
+@unique
+class DeviceType(StrEnum):
+    """Torch device families this application resolves between."""
+
+    CUDA = "cuda"
+    MPS = "mps"
+    CPU = "cpu"
+
+
+@unique
+class TensorFormat(StrEnum):
+    """The ``return_tensors`` values the processors accept."""
+
+    PYTORCH = "pt"
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class ModelSource:
+    """Where one model comes from, and at which exact revision.
+
+    Revisions are pinned: an unpinned ``from_pretrained`` follows the
+    branch head silently, which makes a build impossible to reproduce and
+    hands the upstream account a supply-chain foothold.
+    """
+
+    repository: str
+    revision: str
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class FaceModelSource:
+    """A face-detection model published as a single ONNX file."""
+
+    repository: str
+    revision: str
+    filename: str
 
 
 @final
@@ -66,6 +106,11 @@ class DetectorDefaults:
     #: image and the adapter always submits exactly one.
     first_image: ClassVar[int] = 0
     operation: ClassVar[str] = "detect"
+    #: The detector targets large objects. SAM still sees the source image.
+    input_size: ClassVar[dict[str, int]] = {
+        "shortest_edge": 640,
+        "longest_edge": 1066,
+    }
 
 
 @final
@@ -98,6 +143,7 @@ class FaceDetectorDefaults:
     #: YuNet is constructed with a placeholder size, then told the real
     #: one per image through ``setInputSize``.
     initial_size: ClassVar[tuple[int, int]] = (320, 320)
+    external_config: ClassVar[str] = ""
     #: A crop smaller than this carries no usable facial detail.
     minimum_crop_pixels: ClassVar[int] = 24
     #: The detection row is (x, y, w, h, ...landmarks..., score).
@@ -136,6 +182,10 @@ class InferenceText:
 
     #: Names the operation that ran out, then what torch said.
     exhausted: ClassVar[str] = "{operation}: {error}"
+    missing_logits: ClassVar[str] = "The checkpoint produced no logits."
+    missing_labels: ClassVar[str] = "The checkpoint carries no label mapping."
+    unknown_class: ClassVar[str] = "No label for class {index}."
+    missing_mask: ClassVar[str] = "The refiner returned no mask."
 
 
 @final
@@ -156,4 +206,8 @@ __all__: list[str] = [
     "FaceDetectorDefaults",
     "Labels",
     "RefinerDefaults",
+    "DeviceType",
+    "FaceModelSource",
+    "ModelSource",
+    "TensorFormat",
 ]

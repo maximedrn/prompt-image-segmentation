@@ -87,10 +87,7 @@ class SocketRules:
     #: RFC 6455 has no "too many requests", and 1013 is the registered
     #: way to say the same thing to a socket.
     try_again_later: ClassVar[int] = 1013
-    #: Deliberate: the socket polls the store rather than subscribing to
-    #: it. One small read every quarter second per connection costs
-    #: nothing next to an inference; Redis pub/sub is the upgrade if a
-    #: crowd ever watches the same queue.
+    #: Polling interval for stores without job notifications.
     poll_seconds: ClassVar[float] = 0.25
 
 
@@ -179,6 +176,7 @@ class BasicScheme:
     header: ClassVar[str] = "authorization"
     prefix: ClassVar[str] = "Basic "
     separator: ClassVar[str] = ":"
+    missing_credential: ClassVar[str] = ""
 
 
 @final
@@ -525,6 +523,68 @@ class ApiMetadata:
     )
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class FormDescription:
+    """Descriptions of the multipart request fields."""
+
+    image: ClassVar[str] = "Image to segment."
+    prompt: ClassVar[str] = "Text prompt (comma or dot separated)."
+    person_mode: ClassVar[str] = "Enable face analysis."
+    segmenter: ClassVar[str] = "Backend name."
+    callback_url: ClassVar[str] = (
+        "Where to POST the outcome once the job is terminal. Signed with"
+        " X-Signature; https and a public address only."
+    )
+    minimum_confidence: ClassVar[str] = (
+        "Drop detections whose combined confidence falls below this. Defaults"
+        " to the configured minimum."
+    )
+    dilation_percentage: ClassVar[str] = (
+        "Grow the returned mask by this share of its size."
+    )
+    padding_percentage: ClassVar[str] = (
+        "Margin around the crop. Ignored when crop is false."
+    )
+    split_masks: ClassVar[str] = (
+        "Return one mask per detection instead of one union."
+    )
+    crop: ClassVar[str] = (
+        "Crop the mask and image to the subject. When false, masks keep the"
+        " source dimensions and no image is returned."
+    )
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class JobDescription:
+    """Descriptions of the job status fields."""
+
+    identifier: ClassVar[str] = "Poll this back on /jobs."
+    state: ClassVar[str] = (
+        "queued, running, succeeded, failed or cancelled. Only the last three"
+        " are terminal."
+    )
+    progress: ClassVar[str] = (
+        "Latest work stage and completed stage count, when known."
+    )
+    error: ClassVar[str] = "Failure code, when the state is failed."
+    result: ClassVar[str] = "The segmentation, once it succeeded."
+    queue_position: ClassVar[str] = (
+        "Jobs ahead of this one, while it is still queued."
+    )
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class JobExample:
+    """Values used to document a queued job."""
+
+    identifier: ClassVar[str] = "0d9a1c1e-3f4b-4e2a-9c8d-7b6a5e4f3d2c"
+    accepted_at: ClassVar[float] = 1755600000.0
+    queue_position: ClassVar[int] = 3
+
+
 __all__: list[str] = [
     "AuthRules",
     "ApiMetadata",
@@ -552,4 +612,7 @@ __all__: list[str] = [
     "Serialisation",
     "StateKey",
     "SocketRules",
+    "FormDescription",
+    "JobDescription",
+    "JobExample",
 ]

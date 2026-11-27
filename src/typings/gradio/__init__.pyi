@@ -6,12 +6,9 @@
 
 from collections.abc import Callable, Sequence
 from types import TracebackType
-from typing import Literal, ParamSpec, Self, TypeVar
+from typing import Literal, Self
 
 from fastapi import FastAPI
-
-_ClickParams = ParamSpec("_ClickParams")
-_ClickReturn = TypeVar("_ClickReturn")
 
 class Component:
     """Base class for gradio input/output leaf components."""
@@ -129,7 +126,7 @@ class Button(Component):
     ) -> None:
         """Configure the button label and visual variant."""
 
-    def click(
+    def click[**_ClickParams, _ClickReturn](
         self,
         fn: Callable[_ClickParams, _ClickReturn],
         inputs: list[Component] | None = ...,

@@ -14,6 +14,7 @@ from typing import Self, final
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.application.jobs.constants import ResultDescription
 from app.domain import (
     BBox,
     Detection,
@@ -55,13 +56,11 @@ class DetectionSchema(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     detection_score: float = Field(
-        ..., description="Detector confidence that the box matches."
+        ..., description=ResultDescription.detection_score
     )
-    mask_score: float = Field(
-        ..., description="IoU the refiner predicts for its own mask."
-    )
+    mask_score: float = Field(..., description=ResultDescription.mask_score)
     confidence: float = Field(
-        ..., description="Product of the two scores above."
+        ..., description=ResultDescription.combined_confidence
     )
 
     @classmethod
@@ -86,28 +85,18 @@ class PersonSchema(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    genders: list[int] = Field(
-        ..., description="0 = Male, 1 = Female. One entry per face."
-    )
+    genders: list[int] = Field(..., description=ResultDescription.genders)
     age_bands: list[str] = Field(
         ...,
-        description=(
-            "Estimated age range per face, index-aligned with genders."
-        ),
+        description=ResultDescription.age_bands,
     )
     age_bands_digits: list[tuple[int, int]] = Field(
         ...,
-        description=(
-            "Youngest and oldest age of each band, inclusive, "
-            "index-aligned with age_bands."
-        ),
+        description=ResultDescription.age_bands_digits,
     )
     is_adult: bool = Field(
         ...,
-        description=(
-            "True only when no face can be a minor. The band spanning "
-            "the threshold never certifies adulthood."
-        ),
+        description=ResultDescription.is_adult,
     )
 
     @classmethod
@@ -134,14 +123,10 @@ class RegionSchema(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     bbox: BBoxSchema
-    mask: str = Field(..., description="Base64 PNG grayscale mask.")
+    mask: str = Field(..., description=ResultDescription.mask)
     image: str | None = Field(
         default=None,
-        description=(
-            "Base64 PNG of the source under bbox. Null when the caller "
-            "declined cropping, since the uncropped image is the one it "
-            "already holds."
-        ),
+        description=ResultDescription.image,
     )
     detection: DetectionSchema
 
@@ -202,20 +187,13 @@ class SegmentSchema(BaseModel):
     prompt: str
     regions: list[RegionSchema] = Field(
         ...,
-        description=(
-            "One entry when the masks were merged, one per retained "
-            "detection when the caller asked for a split."
-        ),
+        description=ResultDescription.regions,
     )
     detections: list[DetectionSchema] = Field(
-        ..., description="Every detection retained after filtering."
+        ..., description=ResultDescription.detections
     )
-    confidence: float = Field(
-        ..., description="Weakest retained detection's confidence."
-    )
-    reliable: bool = Field(
-        ..., description="Whether confidence clears the threshold."
-    )
+    confidence: float = Field(..., description=ResultDescription.confidence)
+    reliable: bool = Field(..., description=ResultDescription.reliable)
     segmenter: str
     person: PersonSchema | None = None
 

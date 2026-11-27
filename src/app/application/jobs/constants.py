@@ -30,4 +30,40 @@ class WorkerLog:
     progress_failed: ClassVar[str] = "Could not store progress for job %s"
 
 
-__all__: list[str] = ["JobFailure", "WorkerLog"]
+@final
+@dataclass(frozen=True, slots=True)
+class ResultDescription:
+    """Descriptions of the segmentation result fields."""
+
+    detection_score: ClassVar[str] = (
+        "Detector confidence that the box matches."
+    )
+    mask_score: ClassVar[str] = "IoU the refiner predicts for its own mask."
+    combined_confidence: ClassVar[str] = "Product of the two scores above."
+    genders: ClassVar[str] = "0 = Male, 1 = Female. One entry per face."
+    age_bands: ClassVar[str] = (
+        "Estimated age range per face, index-aligned with genders."
+    )
+    age_bands_digits: ClassVar[str] = (
+        "Youngest and oldest age of each band, inclusive, index-aligned with"
+        " age_bands."
+    )
+    is_adult: ClassVar[str] = (
+        "True only when no face can be a minor. The band spanning the"
+        " threshold never certifies adulthood."
+    )
+    mask: ClassVar[str] = "Base64 PNG grayscale mask."
+    image: ClassVar[str] = (
+        "Base64 PNG of the source under bbox. Null when the caller declined"
+        " cropping, since the uncropped image is the one it already holds."
+    )
+    regions: ClassVar[str] = (
+        "One entry when the masks were merged, one per retained detection when"
+        " the caller asked for a split."
+    )
+    detections: ClassVar[str] = "Every detection retained after filtering."
+    confidence: ClassVar[str] = "Weakest retained detection's confidence."
+    reliable: ClassVar[str] = "Whether confidence clears the threshold."
+
+
+__all__: list[str] = ["JobFailure", "WorkerLog", "ResultDescription"]

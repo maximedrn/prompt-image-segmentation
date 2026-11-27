@@ -10,6 +10,8 @@ class WebhookRules:
     """Wire vocabulary of an outbound delivery."""
 
     algorithm: ClassVar[str] = "sha256"
+    signing_prefix: ClassVar[str] = "{timestamp}."
+    signature: ClassVar[str] = "{algorithm}={digest}"
     signature_header: ClassVar[str] = "X-Signature"
     timestamp_header: ClassVar[str] = "X-Timestamp"
     content_type_header: ClassVar[str] = "Content-Type"

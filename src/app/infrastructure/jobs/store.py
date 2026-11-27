@@ -29,18 +29,21 @@ callers past the same ceiling - gets it from a transaction and from
 what ``RPUSH`` answers.
 """
 
+from asyncio import Event
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from functools import partial
 from typing import Self, final
 
+from anyio import create_task_group, move_on_after
 from coredis import PureToken, Redis
 from coredis.exceptions import RedisError
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.application.jobs import JobPayload, JobResult
+from app.application.capabilities.jobs import JobChangeWaiter
+from app.application.jobs import IdempotentRequest, JobPayload, JobResult
 from app.application.jobs.results import SegmentSchema
 from app.application.policies import JobPolicy, SegmentOptions
-from app.application.jobs import IdempotentRequest
 from app.domain import (
     Admission,
     Job,
@@ -50,7 +53,7 @@ from app.domain import (
     JobStoreUnavailable,
 )
 from app.infrastructure.imaging.types import TextEncoding
-from app.infrastructure.jobs.constants import Claiming, JobKeys
+from app.infrastructure.jobs.constants import Claiming, JobEvents, JobKeys
 
 
 @asynccontextmanager
@@ -205,6 +208,12 @@ class _ResultDocument(BaseModel):
     error: str | None = None
 
 
+async def _wait_for_change(changed: Event) -> None:
+    with move_on_after(JobEvents.recheck_seconds):
+        await changed.wait()
+    changed.clear()
+
+
 @final
 class RedisJobStore:
     """Stores jobs, payloads and results in Redis."""
@@ -248,10 +257,10 @@ class RedisJobStore:
         :rtype: tuple[str, str, str, str]
         """
         return (
-            f"{JobKeys.job}{identifier}",
-            f"{JobKeys.payload}{identifier}",
-            f"{JobKeys.image}{identifier}",
-            f"{JobKeys.result}{identifier}",
+            JobKeys.job + identifier,
+            JobKeys.payload + identifier,
+            JobKeys.image + identifier,
+            JobKeys.result + identifier,
         )
 
     async def ready(self) -> bool:
@@ -322,7 +331,12 @@ class RedisJobStore:
             if idempotency is None
             # Scope first, and it is a fixed-length digest, so no pair of
             # (scope, key) can spell the same Redis key as another pair.
-            else f"{JobKeys.idempotency}{idempotency.scope}:{idempotency.key}"
+            else (
+                JobKeys.idempotency
+                + idempotency.scope
+                + JobKeys.scope_separator
+                + idempotency.key
+            )
         )
         async with _reachable():
             async with self._client.pipeline(transaction=True) as batch:
@@ -499,6 +513,43 @@ class RedisJobStore:
         )
         return job, JobResult(body=result.body, error=result.error)
 
+    async def _listen(
+        self, identifier: str, subscribed: Event, changed: Event
+    ) -> None:
+        channel: str = JobEvents.channel_prefix + identifier
+        try:
+            async with self._client.pubsub(
+                channels=[channel], ignore_subscribe_messages=True
+            ) as subscription:
+                subscribed.set()
+                async for _ in subscription:
+                    changed.set()
+        except* (RedisError, OSError):
+            # The watcher still reads the saved state after a timeout.
+            pass
+        finally:
+            subscribed.set()
+
+    @asynccontextmanager
+    async def watch(self, identifier: str) -> AsyncGenerator[JobChangeWaiter]:
+        """Wait for job changes, with a timed check if a message is lost.
+
+        :param identifier: Job whose changes the caller wants.
+        :type identifier: str
+        :yields: A waiter that wakes up on a notification or timeout.
+        :rtype: collections.abc.AsyncGenerator[JobChangeWaiter]
+        """
+        subscribed: Event = Event()
+        changed: Event = Event()
+        async with create_task_group() as tasks:
+            tasks.start_soon(self._listen, identifier, subscribed, changed)
+            with move_on_after(JobEvents.recheck_seconds):
+                await subscribed.wait()
+            try:
+                yield partial(_wait_for_change, changed)
+            finally:
+                tasks.cancel_scope.cancel()
+
     async def write(self, job: Job, result: JobResult | None = None) -> None:
         """Record a job's new state, and its result when it has one.
 
@@ -532,6 +583,11 @@ class RedisJobStore:
                 # The image is the bulk of a job and is of no use once
                 # the work is done, whatever the outcome.
                 batch.delete([payload_key, image_key])
+        # Wake watchers only after the state and result are readable.
+        with suppress(RedisError, OSError):
+            await self._client.publish(
+                JobEvents.channel_prefix + job.identifier, JobEvents.wakeup
+            )
 
     async def depth(self) -> int:
         """Report how many jobs are waiting.

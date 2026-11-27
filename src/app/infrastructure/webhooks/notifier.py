@@ -92,7 +92,7 @@ def _reachable(host: str) -> bool:
     # Destructured rather than indexed: it is what tells both type
     # checkers which of ``getaddrinfo``'s address shapes this is.
     for family, _, _, _, socket_address in resolved:
-        if family not in (AF_INET, AF_INET6):
+        if int(family) not in (AF_INET, AF_INET6):
             return False
         if not _public(ip_address(str(socket_address[WebhookRules.host]))):
             return False
@@ -114,11 +114,14 @@ def sign(body: bytes, timestamp: int, secret: str) -> str:
     :returns: ``sha256=<hex digest>``.
     :rtype: str
     """
-    signed: bytes = f"{timestamp}.".encode(TextEncoding.UTF8) + body
+    prefix: str = WebhookRules.signing_prefix.format(timestamp=timestamp)
+    signed: bytes = prefix.encode(TextEncoding.UTF8) + body
     digest: str = hmac_new(
         secret.encode(TextEncoding.UTF8), signed, sha256
     ).hexdigest()
-    return f"{WebhookRules.algorithm}={digest}"
+    return WebhookRules.signature.format(
+        algorithm=WebhookRules.algorithm, digest=digest
+    )
 
 
 @final

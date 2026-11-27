@@ -10,50 +10,104 @@
 # pip dependencies, so this stays valid for every profile. Swap in
 # `nvidia/cuda:13.3.0-runtime-ubuntu24.04` if a host ever needs the
 # distribution copies as well.
-ARG BASE_IMAGE=python:3.13-slim
-ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu130
-ARG TORCH_VERSION=2.13.0
-ARG TORCHVISION_VERSION=0.28.0
+ARG BASE_IMAGE=python:3.15.2-slim@sha256:63bb298d2b7b88f176f51b5189f54ce6535c997682ea70885d2132f5d473a8a5
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu132
+ARG TORCH_VERSION=2.15.0
+ARG TORCHVISION_VERSION=0.29.1
+ARG NUITKA_VERSION=4.4
+ARG POETRY_VERSION=2.5.1
+ARG POETRY_EXPORT_VERSION=1.10.1
 ARG ENABLE_UI=false
 
-FROM ${BASE_IMAGE} AS build
+FROM ${BASE_IMAGE} AS base
+# Keep downloads on the HTTPS archive used to verify package hashes.
+RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i 's|http://deb.debian.org/|https://deb.debian.org/|g' \
+            /etc/apt/sources.list.d/debian.sources; \
+    fi
+
+# Pin the selected wheels before allowing PyPI to fill in dependencies.
+FROM base AS accelerator
 
 ARG TORCH_INDEX_URL
 ARG TORCH_VERSION
 ARG TORCHVISION_VERSION
-ARG ENABLE_UI
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_ROOT_USER_ACTION=ignore \
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_DEFAULT_TIMEOUT=600 \
-    POETRY_VIRTUALENVS_CREATE=false \
-    POETRY_NO_INTERACTION=1 \
-    POETRY_KEYRING_ENABLED=false \
-    POETRY_REQUESTS_TIMEOUT=600 \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH
 
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv "${VIRTUAL_ENV}" \
+    && pip install --no-deps --index-url "${TORCH_INDEX_URL}" \
+        "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}" \
+    && python -c 'import importlib.metadata as m; print(*(n + "==" + m.version(n) for n in ("torch", "torchvision")), sep="\n")' > /tmp/accelerator.txt \
+    && pip install --extra-index-url "${TORCH_INDEX_URL}" \
+        --requirement /tmp/accelerator.txt \
+    && rm /tmp/accelerator.txt \
+    && rm -rf "${VIRTUAL_ENV}"/lib/python*/site-packages/torch/include \
+    && find "${VIRTUAL_ENV}" -name "*.a" -delete
+
+# Export the lock as constraints. Only non-accelerator roots are installed
+# from it, so PyPI's torch dependencies cannot pull CUDA into a CPU image.
+FROM ${BASE_IMAGE} AS locked-dependencies
+
+ARG POETRY_VERSION
+ARG POETRY_EXPORT_VERSION
+ARG ENABLE_UI
+
+ENV POETRY_NO_INTERACTION=1 POETRY_KEYRING_ENABLED=false
+WORKDIR /build
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install "poetry==${POETRY_VERSION}" \
+        "poetry-plugin-export==${POETRY_EXPORT_VERSION}"
+
+COPY pyproject.toml poetry.lock ./
+
+RUN <<'SH'
+set -eu
+set --
+if [ "${ENABLE_UI}" = true ]; then
+    set -- --extras ui
+fi
+poetry export --only main --format constraints.txt --without-hashes \
+    "$@" --output constraints.txt
+python - <<'PY' > requirements.txt
+from os import environ
+
+from poetry.factory import Factory
+
+package = Factory().create_poetry().package
+ui_enabled = environ["ENABLE_UI"] == "true"
+ui = {dep.name for dep in package.extras["ui"]} if ui_enabled else set()
+for dep in package.requires:
+    if dep.name not in {"torch", "torchvision"} and (
+        not dep.is_optional() or dep.name in ui
+    ):
+        print(dep.to_pep_508(with_extras=False))
+PY
+SH
+
+FROM accelerator AS runtime-dependencies
+
+COPY --from=locked-dependencies /build/constraints.txt /build/requirements.txt /tmp/dependencies/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --constraint /tmp/dependencies/constraints.txt \
+        --requirement /tmp/dependencies/requirements.txt \
+    && pip check \
+    && python -m compileall -q -j 0 "${VIRTUAL_ENV}"
+
+FROM runtime-dependencies AS build
+
+ARG NUITKA_VERSION
+ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /build
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends \
-        build-essential \
-    && python -m venv "${VIRTUAL_ENV}"
-
-COPY pyproject.toml poetry.lock ./
-
-# Torch is installed from its own index in the same layer, so the CPU
-# wheels poetry resolves never reach a committed layer.
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --upgrade pip poetry \
-    && poetry install --only main --no-root \
-        $([ "${ENABLE_UI}" = "true" ] && echo "--extras ui") \
-    && pip install --index-url "${TORCH_INDEX_URL}" --force-reinstall \
-        "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}"
-
-COPY src/ /build/src/
+    apt-get update && apt-get install -y --no-install-recommends build-essential
 
 # Compile the application package to a native extension module. Only the
 # resulting .so reaches the runtime stage, so no source of ours is
@@ -67,7 +121,9 @@ COPY src/ /build/src/
 # Everything else stays a wheel: Nuitka's standalone mode has a long
 # history of breaking on torch + transformers, whose PyTorch detection
 # is metadata-based, and bundling them would not shrink the image.
-RUN --mount=type=cache,target=/root/.cache/pip pip install nuitka \
+RUN --mount=type=bind,source=src,target=/build/src \
+    --mount=type=cache,target=/root/.cache/pip \
+    pip install "nuitka==${NUITKA_VERSION}" \
     && cd /build/src \
     && python -m nuitka \
         --module app \
@@ -78,28 +134,14 @@ RUN --mount=type=cache,target=/root/.cache/pip pip install nuitka \
         --assume-yes-for-downloads \
     && rm -rf /build/compiled/app.build
 
-# The C++ headers and static libraries only matter to something
-# compiling a torch extension, which the runtime never does.
-RUN rm -rf "${VIRTUAL_ENV}"/lib/python*/site-packages/torch/include \
-    && find "${VIRTUAL_ENV}" -name "*.a" -delete
 
-# Removes the cold-start penalty for the dependencies. Without it the
-# interpreter re-compiles every .py in torch, transformers and their
-# dependencies on each boot, in memory, and throws the result away at
-# exit. It is also mandatory rather than merely nice once the container
-# runs read-only: a read-only filesystem cannot write .pyc at runtime.
-RUN python -m compileall -q -j 0 "${VIRTUAL_ENV}"
-
-
-FROM ${BASE_IMAGE} AS runtime
+FROM runtime-dependencies AS runtime
 
 ARG ENABLE_UI
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     ENABLE_UI=${ENABLE_UI} \
-    VIRTUAL_ENV=/opt/venv \
-    PATH=/opt/venv/bin:$PATH \
     PYTHONPATH=/app \
     HF_HOME=/var/cache/huggingface \
     # Keeps the caching allocator from fragmenting, which is worth a few
@@ -126,7 +168,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 WORKDIR /app
 
-COPY --from=build --chown=segmentation:segmentation /opt/venv /opt/venv
 # The compiled extension only. `find /app -name '*.py'` is empty here,
 # which is the acceptance criterion for shipping no interpreted source.
 COPY --from=build --chown=segmentation:segmentation \

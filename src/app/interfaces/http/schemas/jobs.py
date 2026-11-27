@@ -1,16 +1,17 @@
 """Schema of a queued job, and of the answer it eventually carries."""
 
-from typing import Final, Self, final
+from typing import Self, final
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.jobs.results import SegmentSchema
 from app.domain import Job, JobProgress, JobState
-from app.interfaces.http.constants import JobField, OpenApiKey
-
-_EXAMPLE_IDENTIFIER: Final[str] = "0d9a1c1e-3f4b-4e2a-9c8d-7b6a5e4f3d2c"
-_EXAMPLE_ACCEPTED_AT: Final[float] = 1755600000.0
-_EXAMPLE_POSITION: Final[int] = 3
+from app.interfaces.http.constants import (
+    JobDescription,
+    JobExample,
+    JobField,
+    OpenApiKey,
+)
 
 
 @final
@@ -23,38 +24,33 @@ class JobSchema(BaseModel):
         frozen=True,
         json_schema_extra={
             OpenApiKey.examples: [{
-                JobField.identifier: _EXAMPLE_IDENTIFIER,
+                JobField.identifier: JobExample.identifier,
                 JobField.state: JobState.QUEUED,
-                JobField.created_at: _EXAMPLE_ACCEPTED_AT,
-                JobField.updated_at: _EXAMPLE_ACCEPTED_AT,
-                JobField.queue_position: _EXAMPLE_POSITION,
+                JobField.created_at: JobExample.accepted_at,
+                JobField.updated_at: JobExample.accepted_at,
+                JobField.queue_position: JobExample.queue_position,
             }]
         },
     )
 
-    identifier: str = Field(..., description="Poll this back on /jobs.")
+    identifier: str = Field(..., description=JobDescription.identifier)
     state: JobState = Field(
         ...,
-        description=(
-            "queued, running, succeeded, failed or cancelled. Only the "
-            "last three are terminal."
-        ),
+        description=JobDescription.state,
     )
     created_at: float
     updated_at: float
     progress: JobProgress | None = Field(
         default=None,
-        description="Latest work stage and completed stage count, when known.",
+        description=JobDescription.progress,
     )
-    error: str | None = Field(
-        default=None, description="Failure code, when the state is failed."
-    )
+    error: str | None = Field(default=None, description=JobDescription.error)
     result: SegmentSchema | None = Field(
-        default=None, description="The segmentation, once it succeeded."
+        default=None, description=JobDescription.result
     )
     queue_position: int | None = Field(
         default=None,
-        description="Jobs ahead of this one, while it is still queued.",
+        description=JobDescription.queue_position,
     )
 
     @classmethod

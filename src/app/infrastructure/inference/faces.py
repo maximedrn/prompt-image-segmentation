@@ -49,6 +49,7 @@ from app.domain import (
 from app.infrastructure.inference.constants import (
     Checkpoints,
     FaceDetectorDefaults,
+    InferenceText,
     Labels,
 )
 from app.infrastructure.inference.device import get_device, get_model_dtype
@@ -89,7 +90,7 @@ def _winning_label(
     if (logits := outputs.logits) is None:
         raise ModelUnavailable(
             model=type(model).__name__,
-            detail="The checkpoint produced no logits.",
+            detail=InferenceText.missing_logits,
         )
     index: int = int(
         logits.float().argmax(-1)[FaceDetectorDefaults.first_result]
@@ -97,7 +98,7 @@ def _winning_label(
     if (labels := model.config.id2label) is None:
         raise ModelUnavailable(
             model=type(model).__name__,
-            detail="The checkpoint carries no label mapping.",
+            detail=InferenceText.missing_labels,
         )
     # Checkpoints key this mapping by the index or by its string
     # form; normalising once removes the ambiguity for good.
@@ -107,7 +108,7 @@ def _winning_label(
     if (found := by_index.get(str(index))) is None:
         raise ModelUnavailable(
             model=type(model).__name__,
-            detail=f"No label for class {index}.",
+            detail=InferenceText.unknown_class.format(index=index),
         )
     return found
 
@@ -236,7 +237,7 @@ def load_face_analyser(policy: FacePolicy) -> YuNetFaceAnalyser:
     try:
         detector: FaceDetectorYN = FaceDetectorYN.create(
             weights,
-            "",
+            FaceDetectorDefaults.external_config,
             FaceDetectorDefaults.initial_size,
             score_threshold=policy.score_threshold,
             nms_threshold=FaceDetectorDefaults.nms_threshold,

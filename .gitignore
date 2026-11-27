@@ -2,6 +2,9 @@
 .DS_Store
 Thumbs.db
 
+# History files.
+.history/
+
 # Project related.
 *.pth
 

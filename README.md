@@ -6,7 +6,7 @@ colorTo: blue
 sdk: docker
 app_port: 7860
 pinned: false
-python_version : "3.13"
+python_version : "3.15"
 ---
 
 # Prompt Image Segmentation
@@ -42,6 +42,12 @@ docker compose --profile [cuda|rocm|cpu] up --build -d
 # API: http://localhost:7860
 # Documentation: http://localhost:7860/docs
 ```
+
+Each Docker profile installs PyTorch from its own wheel index. The
+accelerator layer is reused across application-only builds and pulls.
+Grounding DINO runs at 640 pixels on the short edge, capped at 1066 on
+the long edge, for large objects. SAM and the returned masks use the
+source image coordinates.
 
 ### Hugging Face Space
 
@@ -207,9 +213,12 @@ Withdraws a job that has not started. A running one answers `409`: the accelerat
 
 ## Commands
 
+The static string rule uses uv and the locked environment in `tools/lint`.
+
 | Command                              | Description                        |
 | ------------------------------------ | ---------------------------------- |
-| `poetry run poe lint`                | mypy (strict) + pylint             |
+| `poetry run poe lint`                | mypy, pylint and ast-grep rules    |
+| `poetry run poe strings`             | ast-grep rules and their fixtures |
 | `poetry run pyright`                 | Second-opinion type check          |
 | `poetry run poe format`              | black                              |
 | `poetry run poe test`                | Full suite                         |

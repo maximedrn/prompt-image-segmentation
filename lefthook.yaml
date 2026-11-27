@@ -13,6 +13,8 @@ pre-commit:
     mypy:
       glob: "src/**/*.py"
       run: poetry run mypy src
+    strings:
+      run: uv run --locked --project tools/lint poe -C tools/lint check
     # Only the fast suite: the slow tests load the models and belong in
     # CI, not in front of every commit.
     pytest:

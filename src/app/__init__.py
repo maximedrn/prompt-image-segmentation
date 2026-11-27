@@ -2,6 +2,8 @@
 
 from typing import Final
 
-__version__: Final[str] = "0.1.0"
+from app.constants import VERSION
+
+__version__: Final[str] = VERSION
 
 __all__: list[str] = ["__version__"]

@@ -3,21 +3,21 @@
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class InvalidPrompt(Exception):
     """The prompt is empty or otherwise unusable."""
 
     reason: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class NoDetection(Exception):
     """The detector found nothing above the score threshold."""
 
     prompt: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class UnknownBackend(Exception):
     """The caller asked for a segmentation backend that is not wired."""
 
@@ -25,28 +25,28 @@ class UnknownBackend(Exception):
     available: tuple[str, ...]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class ImageDecodeFailed(Exception):
     """The uploaded bytes are not an image Pillow can open."""
 
     detail: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class UploadTooLarge(Exception):
     """The upload exceeds the configured byte ceiling."""
 
     limit_bytes: int
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class RateLimited(Exception):
     """The caller exhausted its request budget for the current window."""
 
     retry_after_seconds: int
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class DeviceExhausted(Exception):
     """The accelerator ran out of memory for this input.
 
@@ -57,7 +57,7 @@ class DeviceExhausted(Exception):
     detail: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class ModelUnavailable(Exception):
     """A model could not be loaded, so the capability cannot serve."""
 
@@ -65,7 +65,7 @@ class ModelUnavailable(Exception):
     detail: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class IllegalTransition(Exception):
     """A job was asked to move somewhere it cannot go from here.
 
@@ -79,14 +79,14 @@ class IllegalTransition(Exception):
     attempted: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class FaceAnalysisUnavailable(Exception):
     """Face analysis was requested but its optional extra is absent."""
 
     detail: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class JobStoreUnavailable(Exception):
     """The store queued work lives in cannot be reached.
 

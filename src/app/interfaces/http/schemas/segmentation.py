@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.policies import SegmentOptions
 from app.domain import PercentageBounds, ScoreBounds
+from app.interfaces.http.constants import FormDescription
 
 
 @final
@@ -30,52 +31,43 @@ class SegmentForm(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    image: UploadFile = Field(..., description="Image to segment.")
-    prompt: str = Field(
-        ..., description="Text prompt (comma or dot separated)."
-    )
+    image: UploadFile = Field(..., description=FormDescription.image)
+    prompt: str = Field(..., description=FormDescription.prompt)
     person_mode: bool = Field(
-        default=False, description="Enable face analysis."
+        default=False, description=FormDescription.person_mode
     )
-    segmenter: str | None = Field(default=None, description="Backend name.")
+    segmenter: str | None = Field(
+        default=None, description=FormDescription.segmenter
+    )
     callback_url: str | None = Field(
         default=None,
-        description=(
-            "Where to POST the outcome once the job is terminal. "
-            "Signed with X-Signature; https and a public address only."
-        ),
+        description=FormDescription.callback_url,
     )
     minimum_confidence: float | None = Field(
         default=None,
         ge=ScoreBounds.minimum,
         le=ScoreBounds.maximum,
-        description=(
-            "Drop detections whose combined confidence falls below this. "
-            "Defaults to the configured minimum."
-        ),
+        description=FormDescription.minimum_confidence,
     )
     dilation_percentage: float | None = Field(
         default=None,
         ge=PercentageBounds.minimum,
         le=PercentageBounds.maximum,
-        description="Grow the returned mask by this share of its size.",
+        description=FormDescription.dilation_percentage,
     )
     padding_percentage: float | None = Field(
         default=None,
         ge=PercentageBounds.minimum,
         le=PercentageBounds.maximum,
-        description="Margin around the crop. Ignored when crop is false.",
+        description=FormDescription.padding_percentage,
     )
     split_masks: bool = Field(
         default=False,
-        description="Return one mask per detection instead of one union.",
+        description=FormDescription.split_masks,
     )
     crop: bool = Field(
         default=True,
-        description=(
-            "Crop the mask and image to the subject. When false, masks keep "
-            "the source dimensions and no image is returned."
-        ),
+        description=FormDescription.crop,
     )
 
     def to_options(self) -> SegmentOptions:

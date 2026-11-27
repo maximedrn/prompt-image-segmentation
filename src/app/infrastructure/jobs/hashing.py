@@ -25,28 +25,10 @@ what the caller actually sent.
 from dataclasses import asdict
 from hashlib import sha256
 from json import dumps
-from typing import Final, final
 
 from app.application.jobs import JobPayload
 from app.infrastructure.imaging.types import TextEncoding
-
-#: Separates the image digest from the settings digest. A byte that
-#: cannot occur in either, so no pair of different inputs can be
-#: concatenated into the same string.
-_SEPARATOR: Final[bytes] = b"\x00"
-
-
-@final
-class HashRules:
-    """How the digest is built, named so the contract is readable."""
-
-    #: Sorted, so two payloads whose options were built in a different
-    #: order still hash the same. A dictionary's insertion order is not
-    #: part of what a caller asked for.
-    sort_keys: bool = True
-    #: No whitespace: it is not information and it varies with the
-    #: serializer's defaults.
-    separators: tuple[str, str] = (",", ":")
+from app.infrastructure.jobs.constants import HashRules
 
 
 def _settings_of(payload: JobPayload) -> str:
@@ -59,10 +41,10 @@ def _settings_of(payload: JobPayload) -> str:
     """
     return dumps(
         {
-            "prompt": payload.prompt,
-            "backend": payload.backend,
-            "person_mode": payload.person_mode,
-            "options": asdict(payload.options),
+            HashRules.prompt: payload.prompt,
+            HashRules.backend: payload.backend,
+            HashRules.person_mode: payload.person_mode,
+            HashRules.options: asdict(payload.options),
         },
         sort_keys=HashRules.sort_keys,
         separators=HashRules.separators,
@@ -79,7 +61,7 @@ def request_hash(payload: JobPayload) -> str:
     """
     digest = sha256()
     digest.update(sha256(payload.image).digest())
-    digest.update(_SEPARATOR)
+    digest.update(HashRules.separator)
     digest.update(_settings_of(payload).encode(TextEncoding.UTF8))
     return digest.hexdigest()
 

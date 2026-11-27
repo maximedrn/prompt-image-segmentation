@@ -24,6 +24,7 @@ class Label:
     """Text shown next to each control."""
 
     title: ClassVar[str] = "Prompt image segmentation"
+    heading: ClassVar[str] = f"# {title}"
     instructions: ClassVar[str] = (
         "Upload an image and describe what to segment, for example "
         "`dog` or `license plate`."
@@ -45,6 +46,7 @@ class Layout:
     """Proportions of the two-column layout."""
 
     column_scale: ClassVar[int] = 1
+    no_backend: ClassVar[str] = ""
     prompt_lines: ClassVar[int] = 2
     #: The UI never asks for a split, so the sole region is the first.
     first_region: ClassVar[int] = 0

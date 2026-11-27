@@ -28,6 +28,7 @@ from app.domain import (
 )
 from app.infrastructure.inference.constants import (
     Checkpoints,
+    InferenceText,
     RefinerDefaults,
     TensorKey,
 )
@@ -108,7 +109,7 @@ class Sam2MaskRefiner:
             if predicted is None or quality is None:
                 raise ModelUnavailable(
                     model=Checkpoints.sam.repository,
-                    detail="The refiner returned no mask.",
+                    detail=InferenceText.missing_mask,
                 )
             # Carries no annotations upstream.
             restore: Callable[[Tensor, Tensor], list[Tensor]] = (

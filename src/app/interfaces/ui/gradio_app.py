@@ -154,10 +154,10 @@ class SegmentationUi:
         :returns: The Blocks instance to mount.
         :rtype: gradio.Blocks
         """
-        default: str = backends[0] if backends else ""
+        default: str = backends[0] if backends else Layout.no_backend
         blocks: Blocks
         with Blocks(title=Label.title, analytics_enabled=False) as blocks:
-            Markdown(f"# {Label.title}")
+            Markdown(Label.heading)
             Markdown(Label.instructions)
             with Row():
                 with Column(scale=Layout.column_scale):

@@ -41,7 +41,7 @@ def get_device() -> TorchDevice:
     :rtype: torch.device
     """
     if cuda_is_available():
-        return TorchDevice(f"{DeviceType.CUDA}:{_FIRST_CUDA_INDEX}")
+        return TorchDevice(DeviceType.CUDA, _FIRST_CUDA_INDEX)
     if _mps_is_available():
         return TorchDevice(DeviceType.MPS)
     return TorchDevice(DeviceType.CPU)

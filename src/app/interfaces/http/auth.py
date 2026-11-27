@@ -31,7 +31,7 @@ type Credentials = Annotated[HTTPBasicCredentials | None, Depends(_SECURITY)]
 
 
 @final
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Unauthorized(Exception):
     """The caller presented absent or invalid credentials."""
 
@@ -82,11 +82,15 @@ def require_credentials(
         raise Unauthorized(message=Message.authentication_required)
     user_matches: bool = compare_digest(
         credentials.username.encode(TextEncoding.UTF8),
-        (settings.segmentation_username or "").encode(TextEncoding.UTF8),
+        (
+            settings.segmentation_username or BasicScheme.missing_credential
+        ).encode(TextEncoding.UTF8),
     )
     password_matches: bool = compare_digest(
         credentials.password.encode(TextEncoding.UTF8),
-        (settings.segmentation_password or "").encode(TextEncoding.UTF8),
+        (
+            settings.segmentation_password or BasicScheme.missing_credential
+        ).encode(TextEncoding.UTF8),
     )
     if not (user_matches and password_matches):
         raise Unauthorized(message=Message.invalid_credentials)
@@ -127,11 +131,15 @@ def socket_authorised(headers: Mapping[str, str], settings: Settings) -> bool:
     # Both comparisons always run, for the same reason as above.
     user_matches: bool = compare_digest(
         username.encode(TextEncoding.UTF8),
-        (settings.segmentation_username or "").encode(TextEncoding.UTF8),
+        (
+            settings.segmentation_username or BasicScheme.missing_credential
+        ).encode(TextEncoding.UTF8),
     )
     password_matches: bool = compare_digest(
         password.encode(TextEncoding.UTF8),
-        (settings.segmentation_password or "").encode(TextEncoding.UTF8),
+        (
+            settings.segmentation_password or BasicScheme.missing_credential
+        ).encode(TextEncoding.UTF8),
     )
     return user_matches and password_matches
 

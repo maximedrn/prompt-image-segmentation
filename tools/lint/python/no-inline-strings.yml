@@ -1,0 +1,32 @@
+id: no-inline-strings
+language: Python
+severity: error
+message: Extract this literal into a constants.py or messages.py module.
+ignores:
+  - "**/tests/**"
+  - "**/constants.py"
+  - "**/messages.py"
+rule:
+  all:
+    - kind: string
+    - not:
+        inside:
+          kind: expression_statement
+          has:
+            kind: string
+    - not:
+        inside:
+          kind: type
+          stopBy: end
+    # Static export names are identifiers required by Python tooling.
+    - not:
+        inside:
+          any:
+            - pattern: __all__ = $EXPORTS
+            - pattern: "__all__: $TYPE = $EXPORTS"
+          stopBy: end
+    # The type checker needs this decorator mode to be a literal.
+    - not:
+        inside:
+          pattern: model_validator(mode="after")
+          stopBy: end

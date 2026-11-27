@@ -18,6 +18,7 @@ class JobKeys:
     #: names: a record outliving its job would answer a replay with an
     #: identifier that no longer resolves.
     idempotency: ClassVar[str] = "job:idempotency:"
+    scope_separator: ClassVar[str] = ":"
     queue: ClassVar[str] = "jobs:queue"
 
 
@@ -33,4 +34,29 @@ class Claiming:
     popped_value: ClassVar[int] = 1
 
 
-__all__: list[str] = ["Claiming", "JobKeys"]
+@final
+@dataclass(frozen=True, slots=True)
+class JobEvents:
+    """Redis notification channel and recovery interval."""
+
+    channel_prefix: ClassVar[str] = "job:events:"
+    wakeup: ClassVar[str] = "changed"
+    recheck_seconds: ClassVar[float] = 1.0
+
+
+@final
+class HashRules:
+    """How the digest is built, named so the contract is readable."""
+
+    #: Preserve the separator between the image digest and settings JSON.
+    separator: ClassVar[bytes] = b"\x00"
+    #: Canonical JSON uses stable key order and omits whitespace.
+    sort_keys: ClassVar[bool] = True
+    separators: ClassVar[tuple[str, str]] = (",", ":")
+    prompt: ClassVar[str] = "prompt"
+    backend: ClassVar[str] = "backend"
+    person_mode: ClassVar[str] = "person_mode"
+    options: ClassVar[str] = "options"
+
+
+__all__: list[str] = ["Claiming", "JobEvents", "JobKeys", "HashRules"]

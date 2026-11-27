@@ -11,6 +11,7 @@ and fail at runtime.
 """
 
 from dataclasses import dataclass
+from enum import StrEnum, unique
 from typing import ClassVar, final
 
 
@@ -63,9 +64,47 @@ class DomainText:
     empty_union: ClassVar[str] = "Cannot union an empty set of masks."
 
 
+@unique
+class ImageMode(StrEnum):
+    """Pillow image modes this application produces or consumes."""
+
+    RGB = "RGB"
+    GRAYSCALE = "L"
+
+
+@unique
+class ImageFormat(StrEnum):
+    """Encodings used on the wire."""
+
+    PNG = "PNG"
+
+
+@unique
+class AgeBand(StrEnum):
+    """Age ranges an estimator can report.
+
+    Bands, not years: the estimators available under a permissive
+    licence classify into ranges. That costs precision exactly where it
+    matters, because the adult threshold falls *inside* ``TEEN``.
+    """
+
+    INFANT = "infant"
+    CHILD = "child"
+    TEEN = "teen"
+    TWENTIES = "twenties"
+    THIRTIES = "thirties"
+    FORTIES = "forties"
+    FIFTIES = "fifties"
+    SIXTIES = "sixties"
+    SEVENTIES_PLUS = "seventies-plus"
+
+
 __all__: list[str] = [
     "DomainText",
     "MaskValues",
     "PercentageBounds",
     "ScoreBounds",
+    "ImageMode",
+    "ImageFormat",
+    "AgeBand",
 ]
