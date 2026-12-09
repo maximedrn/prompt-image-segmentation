@@ -57,6 +57,10 @@ dev = [
 requires = ["uv_build>=0.13.9,<0.14"]
 build-backend = "uv_build"
 
+[tool.uv]
+# The uv cache and the project can live on different drives on Windows.
+link-mode = "copy"
+
 [tool.poe.tasks]
 format = "black src tests"
 lint = ["_pylint", "_mypy", "strings"]
@@ -217,7 +221,6 @@ never-returning-functions = [
 ]
 
 [tool.pylint.reports]
-output-format = "colorized"
 score = true
 
 [tool.pylint.similarities]
