@@ -15,9 +15,9 @@ ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu132
 ARG TORCH_VERSION=2.15.0
 ARG TORCHVISION_VERSION=0.29.1
 ARG NUITKA_VERSION=4.4
-ARG POETRY_VERSION=2.5.1
-ARG POETRY_EXPORT_VERSION=1.10.1
 ARG ENABLE_UI=false
+
+FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
 
 FROM ${BASE_IMAGE} AS base
 # Keep downloads on the HTTPS archive used to verify package hashes.
@@ -26,77 +26,55 @@ RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
             /etc/apt/sources.list.d/debian.sources; \
     fi
 
-# Pin the selected wheels before allowing PyPI to fill in dependencies.
+# Pin the selected wheels before resolving their dependencies.
 FROM base AS accelerator
 
 ARG TORCH_INDEX_URL
 ARG TORCH_VERSION
 ARG TORCHVISION_VERSION
 
-ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_DEFAULT_TIMEOUT=600 \
+ENV UV_HTTP_TIMEOUT=600 \
+    UV_LINK_MODE=copy \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH
 
-RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m venv "${VIRTUAL_ENV}" \
-    && pip install --no-deps --index-url "${TORCH_INDEX_URL}" \
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=cache,target=/root/.cache/uv \
+    uv venv --python /usr/local/bin/python "${VIRTUAL_ENV}" \
+    && uv pip install --no-deps --default-index "${TORCH_INDEX_URL}" \
         "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}" \
     && python -c 'import importlib.metadata as m; print(*(n + "==" + m.version(n) for n in ("torch", "torchvision")), sep="\n")' > /tmp/accelerator.txt \
-    && pip install --extra-index-url "${TORCH_INDEX_URL}" \
-        --requirement /tmp/accelerator.txt \
+    && uv pip install --index "${TORCH_INDEX_URL}" \
+        --index-strategy unsafe-best-match --requirement /tmp/accelerator.txt \
     && rm /tmp/accelerator.txt \
     && rm -rf "${VIRTUAL_ENV}"/lib/python*/site-packages/torch/include \
     && find "${VIRTUAL_ENV}" -name "*.a" -delete
 
-# Export the lock as constraints. Only non-accelerator roots are installed
-# from it, so PyPI's torch dependencies cannot pull CUDA into a CPU image.
-FROM ${BASE_IMAGE} AS locked-dependencies
-
-ARG POETRY_VERSION
-ARG POETRY_EXPORT_VERSION
+# The accelerator layer supplies torch, torchvision, and their dependencies.
+# Prune both branches to keep PyPI's CUDA wheels out of the CPU and ROCm images.
+FROM base AS locked-dependencies
 ARG ENABLE_UI
 
-ENV POETRY_NO_INTERACTION=1 POETRY_KEYRING_ENABLED=false
 WORKDIR /build
+COPY pyproject.toml uv.lock ./
 
-RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip install "poetry==${POETRY_VERSION}" \
-        "poetry-plugin-export==${POETRY_EXPORT_VERSION}"
-
-COPY pyproject.toml poetry.lock ./
-
-RUN <<'SH'
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv <<'SH'
 set -eu
 set --
 if [ "${ENABLE_UI}" = true ]; then
-    set -- --extras ui
+    set -- --extra ui
 fi
-poetry export --only main --format constraints.txt --without-hashes \
-    "$@" --output constraints.txt
-python - <<'PY' > requirements.txt
-from os import environ
-
-from poetry.factory import Factory
-
-package = Factory().create_poetry().package
-ui_enabled = environ["ENABLE_UI"] == "true"
-ui = {dep.name for dep in package.extras["ui"]} if ui_enabled else set()
-for dep in package.requires:
-    if dep.name not in {"torch", "torchvision"} and (
-        not dep.is_optional() or dep.name in ui
-    ):
-        print(dep.to_pep_508(with_extras=False))
-PY
+uv export --locked --no-dev --no-emit-project --prune torch --prune torchvision \
+    --no-header --format requirements-txt "$@" --output-file requirements.txt --quiet
 SH
 
 FROM accelerator AS runtime-dependencies
 
-COPY --from=locked-dependencies /build/constraints.txt /build/requirements.txt /tmp/dependencies/
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --constraint /tmp/dependencies/constraints.txt \
-        --requirement /tmp/dependencies/requirements.txt \
-    && pip check \
+COPY --from=locked-dependencies /build/requirements.txt /tmp/requirements.txt
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --no-deps --require-hashes --requirement /tmp/requirements.txt \
+    && uv pip check \
     && python -m compileall -q -j 0 "${VIRTUAL_ENV}"
 
 FROM runtime-dependencies AS build
@@ -122,8 +100,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # history of breaking on torch + transformers, whose PyTorch detection
 # is metadata-based, and bundling them would not shrink the image.
 RUN --mount=type=bind,source=src,target=/build/src \
-    --mount=type=cache,target=/root/.cache/pip \
-    pip install "nuitka==${NUITKA_VERSION}" \
+    --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=cache,target=/root/.cache/uv \
+    uv pip install "nuitka==${NUITKA_VERSION}" \
     && cd /build/src \
     && python -m nuitka \
         --module app \

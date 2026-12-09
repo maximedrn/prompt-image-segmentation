@@ -60,11 +60,13 @@ The Space builds this `Dockerfile`, so it needs three entries under
 
 ### Development
 
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) first.
+
 ```bash
 cp .env.template .env
 
-poetry install --extras ui
-poetry run uvicorn app.interfaces.http:create_app \
+uv sync --locked --extra ui
+uv run --locked --extra ui uvicorn app.interfaces.http:create_app \
     --factory \
     --reload
 ```
@@ -215,13 +217,13 @@ Withdraws a job that has not started. A running one answers `409`: the accelerat
 
 The static string rule uses uv and the locked environment in `tools/lint`.
 
-| Command                              | Description                        |
-| ------------------------------------ | ---------------------------------- |
-| `poetry run poe lint`                | mypy, pylint and ast-grep rules    |
-| `poetry run poe strings`             | ast-grep rules and their fixtures |
-| `poetry run pyright`                 | Second-opinion type check          |
-| `poetry run poe format`              | black                              |
-| `poetry run poe test`                | Full suite                         |
-| `poetry run pytest -m "not slow"`    | Fast suite, no model loading       |
-| `poetry run poe audit`               | `pip-audit`                        |
-| `poetry run poe spell`               | cspell over the tree               |
+| Command                                | Description                       |
+| -------------------------------------- | --------------------------------- |
+| `uv run --locked poe lint`             | mypy, pylint and ast-grep rules   |
+| `uv run --locked poe strings`          | ast-grep rules and their fixtures |
+| `uv run --locked pyright`              | Second-opinion type check         |
+| `uv run --locked poe format`           | black                             |
+| `uv run --locked poe test`             | Full suite                        |
+| `uv run --locked pytest -m "not slow"` | Fast suite, no model loading      |
+| `uv run --locked poe audit`            | `pip-audit`                       |
+| `uv run --locked poe spell`            | cspell over the tree              |

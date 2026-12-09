@@ -116,7 +116,7 @@
     "**/*.pyc",
     "**/*.pyo",
     "pyproject.toml",
-    "poetry.lock",
+    "**/uv.lock",
     "cspell.json",
     "lefthook.yaml",
     "LICENSE",

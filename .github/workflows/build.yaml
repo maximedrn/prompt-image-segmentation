@@ -12,8 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  POETRY_NO_INTERACTION: "1"
-  POETRY_KEYRING_ENABLED: "false"
+  UV_VERSION: "0.13.9"
 
 jobs:
   verify:
@@ -44,34 +43,34 @@ jobs:
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
 
       - name: Install
-        run: |
-          pipx install poetry
-          poetry install --extras ui
+        run: uv sync --locked --extra ui
 
       - name: Format
-        run: poetry run black --check src tests
+        run: uv run --no-sync black --check src tests
 
       - name: Types
         run: |
-          poetry run mypy src
-          poetry run pyright
+          uv run --no-sync mypy src
+          uv run --no-sync pyright
 
       - name: Lint
-        run: poetry run pylint src tests
+        run: uv run --no-sync pylint src tests
       - name: Static string rules
         run: uv run --locked --project tools/lint poe -C tools/lint check
       - name: Spelling
-        run: poetry run poe spell
+        run: uv run --no-sync poe spell
 
       # The slow suite loads several hundred megabytes of weights; it runs
       # in `models`, which caches them.
       - name: Fast tests
-        run: poetry run pytest -m "not slow"
+        run: uv run --no-sync pytest -m "not slow"
 
       - name: Audit
-        run: poetry run pip-audit --skip-editable
+        run: uv run --no-sync poe audit
 
   models:
     name: Model regression
@@ -90,6 +89,11 @@ jobs:
         with:
           python-version-file: ".python-version"
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+
       - name: Cache model weights
         uses: actions/cache@v4
         with:
@@ -97,12 +101,10 @@ jobs:
           key: hf-${{ hashFiles('src/app/infrastructure/inference/constants.py') }}
 
       - name: Install
-        run: |
-          pipx install poetry
-          poetry install
+        run: uv sync --locked
 
       - name: Slow tests
-        run: poetry run pytest -m slow
+        run: uv run --no-sync pytest -m slow
 
   image:
     name: Image (${{ matrix.profile }})
@@ -176,15 +178,18 @@ jobs:
         with:
           python-version-file: ".python-version"
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+
       - name: Install
-        run: |
-          pipx install poetry
-          poetry install
+        run: uv sync --locked
 
       - name: Compile the application package
         working-directory: src
         run: |
-          poetry run python -m nuitka \
+          uv run --no-sync python -m nuitka \
             --module app \
             --include-package=app \
             --include-package=stateless \
@@ -199,4 +204,4 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/build/nuitka:${{ github.workspace }}
           AUTH_MODE: none
-        run: poetry run pytest -m "not slow" -o pythonpath= -q
+        run: uv run --no-sync pytest -m "not slow" -o pythonpath= -q

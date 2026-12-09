@@ -6,22 +6,22 @@ pre-commit:
   commands:
     format:
       glob: "*.py"
-      run: poetry run black --check {staged_files}
+      run: uv run --locked black --check {staged_files}
     pylint:
       glob: "{src,tests}/**/*.py"
-      run: poetry run pylint src tests
+      run: uv run --locked --extra ui pylint src tests
     mypy:
       glob: "src/**/*.py"
-      run: poetry run mypy src
+      run: uv run --locked --extra ui mypy src
     strings:
       run: uv run --locked --project tools/lint poe -C tools/lint check
     # Only the fast suite: the slow tests load the models and belong in
     # CI, not in front of every commit.
     pytest:
       glob: "{src,tests}/**/*.py"
-      run: poetry run pytest -m "not slow"
+      run: uv run --locked pytest -m "not slow"
     # Whole-tree, like pylint and mypy above: no glob to keep in step
     # with the task, and no global cspell install to keep - the venv's
     # npx runs it.
     cspell:
-      run: poetry run poe spell
+      run: uv run --locked poe spell
