@@ -13,7 +13,11 @@ from stateless.effect import run
 from stateless.handler import Handler
 from stateless.need import supply
 
-from app.application.capabilities import MaskRefiner, ObjectDetector
+from app.application.capabilities import (
+    MaskDilator,
+    MaskRefiner,
+    ObjectDetector,
+)
 from app.application.effects import (
     CaughtSegment,
     SegmentAbilities,
@@ -43,9 +47,11 @@ from app.domain import (
     SourceImage,
     age_range,
     binarize,
+    bbox_from_mask,
     certainly_adult,
+    crop_to_bbox,
 )
-from app.infrastructure.imaging.imaging import encode_png
+from app.infrastructure.imaging.imaging import OpenCvMaskDilator, encode_png
 from app.interfaces.http.schemas import RegionSchema, SegmentSchema
 
 # The fakes implement capability protocols, which the bootstrap supplies
@@ -72,6 +78,64 @@ DEFAULT_OPTIONS: Final[SegmentOptions] = SegmentOptions()
 EXPECTED_SPLIT_REGIONS: Final[int] = 2
 #: The band that straddles the adult threshold.
 TEEN_YEARS: Final[tuple[int, int]] = (10, 19)
+NEGATIVE_PROMPT: Final[str] = "face.eyes"
+EXCLUSION_BOX: Final[PixelBox] = PixelBox(
+    left=39.0, top=26.0, right=63.0, bottom=64.0
+)
+EXCLUSION_FRAGMENT: Final[PixelBox] = PixelBox(
+    left=27.0, top=64.0, right=53.0, bottom=84.0
+)
+WEAK_SCORE: Final[float] = 0.2
+
+
+@final
+class CategoryDetector:
+    """Keeps positive and negative detection separate in the fixture."""
+
+    def __init__(
+        self,
+        exclusions: tuple[PixelBox, ...],
+        exclusion_score: float = DETECTION_SCORE,
+    ) -> None:
+        """Store the boxes and score to emit for the exclusion caption."""
+        self._exclusions: tuple[PixelBox, ...] = exclusions
+        self._exclusion_score: float = exclusion_score
+        self.captions: list[str] = []
+
+    def detect(
+        self, image: SourceImage, prompt: Prompt
+    ) -> tuple[tuple[PixelBox, ...], tuple[float, ...]]:
+        """Return detections associated with the supplied caption."""
+        del image
+        self.captions.append(prompt.text)
+        if prompt.text == PROMPT:
+            return (BOX, OTHER_BOX), (DETECTION_SCORE, DETECTION_SCORE)
+        return self._exclusions, tuple(
+            self._exclusion_score for _ in self._exclusions
+        )
+
+
+def box_mask(image: SourceImage, box: PixelBox) -> MaskArray:
+    """Paint a detector box on an empty source-sized mask."""
+    mask: MaskArray = np.zeros((image.height, image.width), dtype=np.uint8)
+    mask[int(box.top) : int(box.bottom), int(box.left) : int(box.right)] = (
+        MaskValues.foreground
+    )
+    return mask
+
+
+@final
+class BoxRefiner:
+    """Paints each distinct box without changing its position."""
+
+    def refine(
+        self, image: SourceImage, boxes: tuple[PixelBox, ...]
+    ) -> tuple[tuple[MaskArray, ...], tuple[float, ...]]:
+        """Map each box to one source-sized mask and quality score."""
+        return (
+            tuple(box_mask(image, box) for box in boxes),
+            tuple(MASK_SCORE for _ in boxes),
+        )
 
 
 @final
@@ -172,6 +236,9 @@ def _run(
     detector: ObjectDetector,
     refiner: MaskRefiner,
     options: SegmentOptions = DEFAULT_OPTIONS,
+    *,
+    negative_prompt: Prompt | None = None,
+    dilator: MaskDilator | None = None,
 ) -> SegmentedImage | SegmentFailure:
     """Wire the fakes and run one segmentation to completion.
 
@@ -181,6 +248,10 @@ def _run(
     :type refiner: app.application.capabilities.MaskRefiner
     :param options: What this call asks of the segmentation.
     :type options: app.application.policies.SegmentOptions
+    :param negative_prompt: Optional separate exclusion caption.
+    :type negative_prompt: app.domain.Prompt | None
+    :param dilator: Optional implementation for observing post-dilation masks.
+    :type dilator: app.application.capabilities.MaskDilator | None
     :returns: The result, or the typed failure that stopped it.
     :rtype: app.domain.SegmentedImage
         | app.application.effects.SegmentFailure
@@ -192,13 +263,119 @@ def _run(
         minimum_confidence=0.0,
     )
     handler: Handler[SegmentAbilities] = supply(
-        detector, refiner, PassthroughDilator(), policy
+        detector,
+        refiner,
+        PassthroughDilator() if dilator is None else dilator,
+        policy,
     )
     wired: CaughtSegment = catch_segment_failures(handler(segment))
     image: SourceImage = SourceImage(
         pixels=np.zeros((IMAGE_SIZE, IMAGE_SIZE, 3), dtype=np.uint8)
     )
-    return run(wired(image, Prompt.parse(PROMPT), None, options, None))
+    return run(
+        wired(
+            image,
+            Prompt.parse(PROMPT),
+            None,
+            options,
+            None,
+            negative_prompt=negative_prompt,
+        )
+    )
+
+
+@pytest.mark.parametrize("split_masks", (False, True))
+@pytest.mark.parametrize("crop", (False, True))
+def test_exclusions_are_cleared_after_dilation(
+    split_masks: bool, crop: bool
+) -> None:
+    """Keep positive scores while removing exclusions on every result grid."""
+    options = SegmentOptions(
+        split_masks=split_masks,
+        crop=crop,
+        padding_percentage=10.0,
+        dilation_percentage=10.0,
+    )
+    detector = CategoryDetector((EXCLUSION_BOX, EXCLUSION_FRAGMENT))
+    baseline: SegmentedImage | SegmentFailure = _run(
+        FakeDetector((BOX, OTHER_BOX)),
+        BoxRefiner(),
+        options,
+        dilator=OpenCvMaskDilator(),
+    )
+    outcome: SegmentedImage | SegmentFailure = _run(
+        detector,
+        BoxRefiner(),
+        options,
+        negative_prompt=Prompt.parse(NEGATIVE_PROMPT),
+        dilator=OpenCvMaskDilator(),
+    )
+    assert isinstance(baseline, SegmentedImage)
+    assert isinstance(outcome, SegmentedImage)
+    assert detector.captions == [PROMPT, NEGATIVE_PROMPT]
+    assert outcome.detections == baseline.detections
+    assert outcome.confidence == baseline.confidence
+    assert outcome.reliable == baseline.reliable
+    assert outcome.exclusion_mask is not None
+    expected_exclusion: MaskArray = np.zeros(
+        (IMAGE_SIZE, IMAGE_SIZE), dtype=np.uint8
+    )
+    for box in (EXCLUSION_BOX, EXCLUSION_FRAGMENT):
+        expected_exclusion[
+            int(box.top) : int(box.bottom), int(box.left) : int(box.right)
+        ] = MaskValues.foreground
+    assert np.array_equal(outcome.exclusion_mask, expected_exclusion)
+    for actual, normal in zip(outcome.regions, baseline.regions, strict=True):
+        excluded: MaskArray = (
+            crop_to_bbox(expected_exclusion, normal.bbox)
+            if crop
+            else expected_exclusion
+        )
+        expected: MaskArray = normal.mask.copy()
+        expected[excluded > MaskValues.background] = MaskValues.background
+        assert np.array_equal(actual.mask, expected)
+        assert np.any(normal.mask != actual.mask)
+        assert actual.bbox == (
+            normal.bbox if crop else bbox_from_mask(expected, 10.0)
+        )
+
+
+@pytest.mark.parametrize("excluded", ((), (EXCLUSION_BOX,)))
+def test_unaccepted_exclusions_leave_no_mask(
+    excluded: tuple[PixelBox, ...],
+) -> None:
+    """An empty or weak negative detection leaves the result unchanged."""
+    outcome: SegmentedImage | SegmentFailure = _run(
+        CategoryDetector(excluded, WEAK_SCORE),
+        BoxRefiner(),
+        SegmentOptions(minimum_confidence=0.5),
+        negative_prompt=Prompt.parse(NEGATIVE_PROMPT),
+    )
+    assert isinstance(outcome, SegmentedImage)
+    assert outcome.exclusion_mask is None
+    assert outcome.confidence == pytest.approx(DETECTION_SCORE * MASK_SCORE)
+
+
+def test_excluding_all_positive_pixels_fails_as_no_detection() -> None:
+    """Do not continue with an empty edit after exclusion."""
+    outcome: SegmentedImage | SegmentFailure = _run(
+        CategoryDetector((BOX, OTHER_BOX)),
+        BoxRefiner(),
+        negative_prompt=Prompt.parse(NEGATIVE_PROMPT),
+    )
+    assert isinstance(outcome, NoDetection)
+    assert outcome.prompt == PROMPT
+
+
+def test_optional_categories_normalizes_labels() -> None:
+    """Blank input is absent and category delimiters are canonicalized."""
+    assert Prompt.optional_categories(None) is None
+    assert Prompt.optional_categories("   ") is None
+    assert Prompt.optional_categories(" FACE..  Eyes .") == Prompt.parse(
+        NEGATIVE_PROMPT
+    )
+    with pytest.raises(InvalidPrompt):
+        Prompt.optional_categories(". .")
 
 
 def test_success_path_needs_no_model() -> None:

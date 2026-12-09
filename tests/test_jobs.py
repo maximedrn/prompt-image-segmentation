@@ -21,6 +21,7 @@ from typing import Final, final
 import pytest
 
 from app.application.jobs import (
+    JobClaim,
     JobFailure,
     JobPayload,
     JobResult,
@@ -74,7 +75,7 @@ class RecordingStore:
         del payload
         self.writes.append((job, None))
 
-    async def claim(self) -> tuple[Job, JobPayload] | None:
+    async def claim(self) -> JobClaim | None:
         """Never hand anything out; the tests drive ``process`` directly."""
         return None
 
@@ -94,15 +95,40 @@ class RecordingStore:
                 return job, result
         return None
 
-    async def write(self, job: Job, result: JobResult | None = None) -> None:
+    async def renew(self, identifier: str, attempt: int) -> bool:
+        """Keep the test's attempt active.
+
+        :param identifier: The job identity.
+        :type identifier: str
+        :param attempt: The test attempt.
+        :type attempt: int
+        :returns: Always true.
+        :rtype: bool
+        """
+        del identifier, attempt
+        return True
+
+    async def write(
+        self,
+        job: Job,
+        result: JobResult | None = None,
+        *,
+        attempt: int | None = None,
+    ) -> bool:
         """Record a transition.
 
         :param job: The moved job.
         :type job: app.domain.Job
         :param result: What it produced, if anything.
         :type result: app.application.jobs.JobResult | None
+        :param attempt: The test's current attempt.
+        :type attempt: int | None
+        :returns: Whether the write was recorded.
+        :rtype: bool
         """
+        assert attempt == 1
         self.writes.append((job, result))
+        return True
 
     async def depth(self) -> int:
         """Report an empty queue.
@@ -136,7 +162,8 @@ def _run_process(store: RecordingStore, segmenter: Segmenter) -> None:
     :param segmenter: What the worker will call.
     :type segmenter: app.application.use_cases.process_job.Segmenter
     """
-    run(process(store, segmenter, queued(IDENTIFIER, ACCEPTED_AT), _payload()))
+    claim = JobClaim(queued(IDENTIFIER, ACCEPTED_AT), _payload(), 1, 10.0)
+    run(process(store, segmenter, claim))
 
 
 def test_a_job_walks_from_queued_to_succeeded() -> None:

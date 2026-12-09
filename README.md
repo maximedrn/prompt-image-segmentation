@@ -111,6 +111,7 @@ Readiness. `503` until every model is resident, so a container runtime can tell 
 | --------------------- | ------ | -------- |------------------------------------------------------------- |
 | `image`               | file   | yes      | Any format Pillow can open, up to `MAX_UPLOAD_BYTES`.        |
 | `prompt`              | string | yes      | `"cat.dog"` or `"cat. dog."` - separators tolerated.         |
+| `negative_prompt`     | string | no       | `"grass.wood"` or `"grass. wood."`.                          |
 | `person_mode`         | bool   | no       | Default `false`.                                             |
 | `segmenter`           | string | no       | Backend name. See `GET /segmenters`.                         |
 | `minimum_confidence`  | float  | no       | Drop detections below this. Defaults to `MINIMUM_CONFIDENCE`.|
@@ -160,8 +161,6 @@ One region when the masks were merged, one per retained detection when `split_ma
   "segmenter": "sam_dino"
 }
 ```
-
-With `person_mode=true` the same body carries one extra field:
 
 ### `GET /jobs/{identifier}/events` (WebSocket)
 

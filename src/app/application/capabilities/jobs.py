@@ -5,7 +5,12 @@ from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol, runtime_checkable
 
-from app.application.jobs import IdempotentRequest, JobPayload, JobResult
+from app.application.jobs import (
+    IdempotentRequest,
+    JobClaim,
+    JobPayload,
+    JobResult,
+)
 from app.domain import Admission, Job
 
 
@@ -71,13 +76,26 @@ class JobStore(Protocol):
         """
 
     @abstractmethod
-    async def claim(self) -> tuple[Job, JobPayload] | None:
-        """Take the next job off the queue, waiting briefly for one.
+    async def claim(self) -> JobClaim | None:
+        """Acquire an attempt or resolve a job whose attempts are exhausted.
 
-        :returns: The claimed job and its payload, or ``None`` when the
-            wait elapsed with nothing to do.
-        :rtype: tuple[app.domain.Job, app.application.jobs.JobPayload]
-            | None
+        A returned terminal job has just been committed by this caller
+        and is eligible for a best-effort notification.
+
+        :returns: The claimed job or ``None`` when the wait elapsed.
+        :rtype: app.application.jobs.JobClaim | None
+        """
+
+    @abstractmethod
+    async def renew(self, identifier: str, attempt: int) -> bool:
+        """Extend an active attempt's lease.
+
+        :param identifier: The job identity.
+        :type identifier: str
+        :param attempt: The claim's fencing token.
+        :type attempt: int
+        :returns: Whether the attempt still owns the job.
+        :rtype: bool
         """
 
     @abstractmethod
@@ -95,13 +113,23 @@ class JobStore(Protocol):
         """
 
     @abstractmethod
-    async def write(self, job: Job, result: JobResult | None = None) -> None:
+    async def write(
+        self,
+        job: Job,
+        result: JobResult | None = None,
+        *,
+        attempt: int | None = None,
+    ) -> bool:
         """Record a job's new state, and its result when it has one.
 
         :param job: The moved job.
         :type job: app.domain.Job
         :param result: What it produced, when it produced anything.
         :type result: app.application.jobs.JobResult | None
+        :param attempt: The claim's fencing token, omitted for cancellation.
+        :type attempt: int | None
+        :returns: Whether the transition was committed.
+        :rtype: bool
         """
 
     @abstractmethod

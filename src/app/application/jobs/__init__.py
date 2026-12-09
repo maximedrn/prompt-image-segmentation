@@ -3,6 +3,7 @@
 from app.application.jobs.constants import JobFailure, WorkerLog
 from app.application.jobs.models import (
     IdempotentRequest,
+    JobClaim,
     JobPayload,
     JobResult,
     ProgressReporter,
@@ -11,6 +12,7 @@ from app.application.jobs.models import (
 __all__: list[str] = [
     "JobFailure",
     "IdempotentRequest",
+    "JobClaim",
     "JobPayload",
     "JobResult",
     "ProgressReporter",

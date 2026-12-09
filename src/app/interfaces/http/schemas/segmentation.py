@@ -33,6 +33,9 @@ class SegmentForm(BaseModel):
 
     image: UploadFile = Field(..., description=FormDescription.image)
     prompt: str = Field(..., description=FormDescription.prompt)
+    negative_prompt: str | None = Field(
+        default=None, description=FormDescription.negative_prompt
+    )
     person_mode: bool = Field(
         default=False, description=FormDescription.person_mode
     )

@@ -47,6 +47,25 @@ class Prompt:
             raise InvalidPrompt(reason=DomainText.empty_prompt)
         return cls(text=stripped)
 
+    @classmethod
+    def optional_categories(cls, raw: str | None) -> Self | None:
+        """Normalize an optional period-separated list of detection terms.
+
+        :param raw: Optional categories supplied by the caller.
+        :type raw: str | None
+        :returns: A normalized prompt, or ``None`` for blank input.
+        :rtype: Prompt | None
+        :raises app.domain.errors.InvalidPrompt: If only separators remain.
+        """
+        if raw is None or not raw.strip():
+            return None
+        categories: tuple[str, ...] = tuple(
+            category
+            for part in raw.split(DomainText.category_separator)
+            if (category := part.strip().lower())
+        )
+        return cls.parse(DomainText.category_separator.join(categories))
+
 
 @dataclass(frozen=True, slots=True)
 class SourceImage:
@@ -184,6 +203,7 @@ class SegmentedImage:
     confidence: float
     reliable: bool
     person: PersonPayload | None
+    exclusion_mask: MaskArray | None = None
 
 
 __all__: list[str] = [

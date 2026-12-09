@@ -530,6 +530,9 @@ class FormDescription:
 
     image: ClassVar[str] = "Image to segment."
     prompt: ClassVar[str] = "Text prompt (comma or dot separated)."
+    negative_prompt: ClassVar[str] = (
+        "Period-separated categories excluded from the segmentation mask."
+    )
     person_mode: ClassVar[str] = "Enable face analysis."
     segmenter: ClassVar[str] = "Backend name."
     callback_url: ClassVar[str] = (

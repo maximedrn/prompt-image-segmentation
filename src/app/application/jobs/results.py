@@ -196,6 +196,11 @@ class SegmentSchema(BaseModel):
     reliable: bool = Field(..., description=ResultDescription.reliable)
     segmenter: str
     person: PersonSchema | None = None
+    exclusion_mask: str | None = Field(
+        default=None,
+        description=ResultDescription.exclusion_mask,
+        exclude_if=lambda mask: mask is None,
+    )
 
     @classmethod
     def of(
@@ -204,6 +209,7 @@ class SegmentSchema(BaseModel):
         prompt: str,
         segmenter: str,
         regions: list[RegionSchema],
+        exclusion_mask: str | None = None,
     ) -> Self:
         """Assemble the response from a domain result.
 
@@ -215,6 +221,8 @@ class SegmentSchema(BaseModel):
         :type segmenter: str
         :param regions: Encoded regions, in the order produced.
         :type regions: list[RegionSchema]
+        :param exclusion_mask: Encoded full-frame exclusion, if one exists.
+        :type exclusion_mask: str | None
         :returns: The wire representation.
         :rtype: SegmentSchema
         """
@@ -228,6 +236,7 @@ class SegmentSchema(BaseModel):
             confidence=result.confidence,
             reliable=result.reliable,
             segmenter=segmenter,
+            exclusion_mask=exclusion_mask,
             person=(
                 None
                 if result.person is None

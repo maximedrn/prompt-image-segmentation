@@ -14,34 +14,41 @@ binary and the JSON documents are parsed straight from bytes. That is
 what keeps a base64 round trip - and the third of a copy it adds - out
 of the hot path.
 
-Every key carries the same TTL, so an abandoned job disappears on its
-own. That expiry is also what reclaims a job whose worker died mid-run:
-the state machine deliberately offers no way out of ``RUNNING``.
+A sorted set tracks lease deadlines using the Redis clock. The scripts
+move work from the queue to a lease and fence every subsequent write.
+An abandoned lease can be acquired again while its documents are kept.
 
 coredis rather than redis-py: every command is typed exactly, so no
 reply arrives as ``Awaitable[T] | T`` and nothing here needs a cast to
 be read. Its connection pool has a lifetime, which is what :meth:`open`
 and :meth:`close` exist to give it.
 
-No server-side script: everything below is ordinary commands, and the
-one thing that needed atomicity - admitting a job without letting two
-callers past the same ceiling - gets it from a transaction and from
-what ``RPUSH`` answers.
+Pending and terminal documents keep the configured TTL. Claims and
+renewals retain active documents through the lease and the recovery
+window.
 """
 
 from asyncio import Event
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
-from typing import Self, final
+from time import monotonic
+from typing import Final, Self, final
 
 from anyio import create_task_group, move_on_after
-from coredis import PureToken, Redis
+from coredis import Redis
+from coredis.commands import Script
 from coredis.exceptions import RedisError
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.capabilities.jobs import JobChangeWaiter
-from app.application.jobs import IdempotentRequest, JobPayload, JobResult
+from app.application.jobs import (
+    IdempotentRequest,
+    JobClaim,
+    JobFailure,
+    JobPayload,
+    JobResult,
+)
 from app.application.jobs.results import SegmentSchema
 from app.application.policies import JobPolicy, SegmentOptions
 from app.domain import (
@@ -52,8 +59,17 @@ from app.domain import (
     JobState,
     JobStoreUnavailable,
 )
-from app.infrastructure.imaging.types import TextEncoding
-from app.infrastructure.jobs.constants import Claiming, JobEvents, JobKeys
+from app.infrastructure.jobs.constants import (
+    Claiming,
+    JobEvents,
+    JobKeys,
+    JobScripts,
+)
+
+_ADMIT: Final[Script[bytes]] = Script(script=JobScripts.admit)
+_CLAIM: Final[Script[bytes]] = Script(script=JobScripts.claim)
+_RENEW: Final[Script[bytes]] = Script(script=JobScripts.renew)
+_WRITE: Final[Script[bytes]] = Script(script=JobScripts.write)
 
 
 @asynccontextmanager
@@ -71,7 +87,7 @@ async def _reachable() -> AsyncGenerator[None]:
     """
     try:
         yield
-    except RedisError as error:
+    except (RedisError, OSError) as error:
         raise JobStoreUnavailable(detail=str(error)) from error
 
 
@@ -91,6 +107,9 @@ class _PayloadDocument(BaseModel):
     person_mode: bool
     options: SegmentOptions
     callback_url: str | None = None
+    negative_prompt: str | None = Field(
+        default=None, exclude_if=lambda prompt: prompt is None
+    )
 
     @classmethod
     def of(cls, payload: JobPayload) -> Self:
@@ -107,6 +126,7 @@ class _PayloadDocument(BaseModel):
             person_mode=payload.person_mode,
             options=payload.options,
             callback_url=payload.callback_url,
+            negative_prompt=payload.negative_prompt,
         )
 
     def payload(self, image: bytes) -> JobPayload:
@@ -124,6 +144,7 @@ class _PayloadDocument(BaseModel):
             person_mode=self.person_mode,
             options=self.options,
             callback_url=self.callback_url,
+            negative_prompt=self.negative_prompt,
         )
 
 
@@ -286,201 +307,167 @@ class RedisJobStore:
             return False
         return True
 
+    @property
+    def _lease_ms(self) -> int:
+        return round(self._policy.lease_seconds * Claiming.milliseconds)
+
     async def enqueue(
         self,
         job: Job,
         payload: JobPayload,
         idempotency: IdempotentRequest | None = None,
     ) -> Admission:
-        """Store a job and put it in line, unless something says not to.
-
-        One transaction, and the queue entry is the last thing in it:
-        a worker can never pop an identifier whose payload is not yet
-        readable, because the documents and the push either all applied
-        or none did.
-
-        Admission is decided by what ``RPUSH`` answers rather than by a
-        depth read beforehand, which two callers racing at the ceiling
-        would both pass. Whoever lands past it takes itself back out.
-
-        The idempotency claim is decided the same way and for the same
-        reason. ``SET NX`` is inside the transaction, and its answer --
-        not a read before it -- is what says whether this caller owns the
-        key: two identical submissions arriving together would both pass
-        a check-then-act, and both would queue a job.
-
-        Losing the claim is not yet a replay. The stored hash decides:
-        equal means the first submission was this one, and the job it
-        created is handed back; different means the key was spent on
-        another request, which is refused rather than guessed at.
+        """Atomically store an admissible job and signal the worker.
 
         :param job: The freshly queued job.
         :type job: app.domain.Job
         :param payload: Everything the worker will need.
         :type payload: app.application.jobs.JobPayload
-        :param idempotency: The caller's key and request hash, when one
-            was supplied.
-        :type idempotency: IdempotentRequest | None
+        :param idempotency: The caller's key and request hash, when supplied.
+        :type idempotency: app.application.jobs.IdempotentRequest | None
         :returns: What became of the submission.
         :rtype: app.domain.Admission
         """
         job_key, payload_key, image_key, _ = self._keys(job.identifier)
-        ttl: int = self._policy.retention_seconds
-        claim_key: str | None = (
-            None
-            if idempotency is None
-            # Scope first, and it is a fixed-length digest, so no pair of
-            # (scope, key) can spell the same Redis key as another pair.
-            else (
+        claim_key: str = JobKeys.queue
+        claim: str = str()
+        if idempotency is not None:
+            claim_key = (
                 JobKeys.idempotency
                 + idempotency.scope
                 + JobKeys.scope_separator
                 + idempotency.key
             )
-        )
+            claim = _IdempotencyDocument(
+                request_hash=idempotency.request_hash,
+                identifier=job.identifier,
+            ).model_dump_json()
         async with _reachable():
-            async with self._client.pipeline(transaction=True) as batch:
-                claimed = (
-                    None
-                    if claim_key is None or idempotency is None
-                    else batch.set(
-                        claim_key,
-                        _IdempotencyDocument(
-                            request_hash=idempotency.request_hash,
-                            identifier=job.identifier,
-                        ).model_dump_json(),
-                        condition=PureToken.NX,
-                        ex=ttl,
-                    )
-                )
-                batch.set(
-                    job_key, _JobDocument.of(job).model_dump_json(), ex=ttl
-                )
-                batch.set(
+            reply: object = await _ADMIT(
+                client=self._client,
+                keys=[
+                    JobKeys.queue,
+                    JobKeys.wake,
+                    job_key,
                     payload_key,
+                    image_key,
+                    claim_key,
+                ],
+                args=[
+                    job.identifier,
+                    claim,
+                    self._policy.max_queue_depth,
+                    self._policy.retention_seconds,
+                    _JobDocument.of(job).model_dump_json(),
                     _PayloadDocument.of(payload).model_dump_json(),
-                    ex=ttl,
+                    payload.image,
+                    JobEvents.wakeup,
+                ],
+            )
+        if isinstance(reply, int):
+            return Admission.accepted(reply - 1) if reply else Admission.full()
+        if isinstance(reply, bytes) and idempotency is not None:
+            record = _IdempotencyDocument.model_validate_json(reply)
+            if record.request_hash == idempotency.request_hash:
+                return Admission.replay(record.identifier)
+            return Admission.conflict()
+        raise TypeError(Claiming.invalid_reply)
+
+    async def _claim_once(self) -> JobClaim | None:
+        async with _reachable():
+            reply: object = await _CLAIM(
+                client=self._client,
+                keys=[JobKeys.queue, JobKeys.leases, JobKeys.attempts],
+                args=[
+                    Claiming.batch_size,
+                    self._lease_ms,
+                    self._policy.retention_seconds,
+                    self._policy.max_attempts,
+                    JobKeys.job,
+                    JobKeys.payload,
+                    JobKeys.image,
+                    JobKeys.result,
+                    JobEvents.channel_prefix,
+                    JobEvents.wakeup,
+                    JobState.QUEUED,
+                    JobState.RUNNING,
+                    JobState.FAILED,
+                    JobFailure.defect,
+                    _ResultDocument(error=JobFailure.defect).model_dump_json(),
+                ],
+            )
+        match reply:
+            case None | False:
+                return None
+            case [
+                int() as attempt,
+                bytes() as state,
+                bytes() as metadata,
+                bytes() as image,
+            ]:
+                return JobClaim(
+                    _JobDocument.model_validate_json(state).job(),
+                    _PayloadDocument.model_validate_json(metadata).payload(
+                        image
+                    ),
+                    attempt,
+                    self._policy.renew_every,
                 )
-                batch.set(image_key, payload.image, ex=ttl)
-                pushed = batch.rpush(JobKeys.queue, [job.identifier])
-            length: int = await pushed
-            if claimed is not None and not await claimed:
-                # Everything the transaction wrote comes back out, not
-                # just the queue entry. Leaving the documents for the TTL
-                # to collect would leave a readable job that nothing will
-                # ever run -- a caller polling the identifier it was
-                # never given would find one queued forever.
-                await self._discard(job.identifier)
-                return await self._settle(claim_key, idempotency)
-        if (position := length - 1) < self._policy.max_queue_depth:
-            return Admission.accepted(position)
-        withdrawn: int | None = await self._withdraw(job.identifier, position)
-        return (
-            Admission.full()
-            if withdrawn is None
-            else Admission.accepted(withdrawn)
-        )
+            case _:
+                raise TypeError(Claiming.invalid_reply)
 
-    async def _discard(self, identifier: str) -> None:
-        """Remove every trace of a job that was never really admitted.
+    async def claim(self) -> JobClaim | None:
+        """Wait for an admissible job or for an expired lease.
 
-        :param identifier: The job to erase.
-        :type identifier: str
+        The wake list carries only a signal. Losing it between a pop
+        and a claim leaves the job in the durable list.
+
+        :returns: The claimed job or ``None`` when the wait elapsed.
+        :rtype: app.application.jobs.JobClaim | None
         """
-        job_key, payload_key, image_key, result_key = self._keys(identifier)
-        await self._client.lrem(JobKeys.queue, 1, identifier)
-        await self._client.delete(
-            [job_key, payload_key, image_key, result_key]
-        )
+        deadline: float = monotonic() + Claiming.timeout_seconds
+        while True:  # pylint: disable=while-used
+            if (claimed := await self._claim_once()) is not None:
+                return claimed
+            if (remaining := deadline - monotonic()) <= 0:
+                return None
+            async with _reachable():
+                await self._client.blpop(
+                    [JobKeys.wake],
+                    timeout=min(remaining, Claiming.recheck_seconds),
+                )
 
-    async def _settle(
-        self, claim_key: str | None, idempotency: IdempotentRequest | None
-    ) -> Admission:
-        """Decide what a lost idempotency claim means.
+    async def renew(self, identifier: str, attempt: int) -> bool:
+        """Extend the live lease for exactly one attempt.
 
-        :param claim_key: The Redis key the claim was made under.
-        :type claim_key: str | None
-        :param idempotency: What this caller offered.
-        :type idempotency: IdempotentRequest | None
-        :returns: A replay of the first job, or a conflict.
-        :rtype: app.domain.Admission
-        """
-        if claim_key is None or idempotency is None:
-            return Admission.conflict()
-        if (stored := await self._client.get(claim_key)) is None:
-            # The claim expired between losing it and reading it. Racing
-            # an expiry is not a conflict, and refusing here would fail a
-            # request nothing is wrong with.
-            return Admission.conflict()
-        record = _IdempotencyDocument.model_validate_json(stored)
-        if record.request_hash != idempotency.request_hash:
-            return Admission.conflict()
-        return Admission.replay(record.identifier)
-
-    async def _withdraw(self, identifier: str, position: int) -> int | None:
-        """Take back a job the queue turned out to have no room for.
-
-        :param identifier: The job that landed past the ceiling.
+        :param identifier: The job identity.
         :type identifier: str
-        :param position: Where it landed.
-        :type position: int
-        :returns: ``None`` once withdrawn, or ``position`` when a worker
-            claimed it first.
-        :rtype: int | None
+        :param attempt: The claim's fencing token.
+        :type attempt: int
+        :returns: Whether the attempt still owns the job.
+        :rtype: bool
         """
         job_key, payload_key, image_key, _ = self._keys(identifier)
         async with _reachable():
-            removed: int = await self._client.lrem(
-                JobKeys.queue, 1, identifier
+            return (
+                await _RENEW(
+                    client=self._client,
+                    keys=[
+                        JobKeys.leases,
+                        JobKeys.attempts,
+                        job_key,
+                        payload_key,
+                        image_key,
+                    ],
+                    args=[
+                        identifier,
+                        attempt,
+                        self._lease_ms,
+                        self._policy.retention_seconds,
+                    ],
+                )
+                == 1
             )
-            if not removed:
-                # A worker claimed it between the push and this call, so
-                # the work is already under way. Refusing the caller now
-                # would be a lie about a job that is going to run.
-                return position
-            # Removed before anything could claim it, so the documents
-            # are ours to drop.
-            await self._client.delete([job_key, payload_key, image_key])
-        return None
-
-    async def claim(self) -> tuple[Job, JobPayload] | None:
-        """Take the next job off the queue, waiting briefly for one.
-
-        A cancelled job is skipped rather than run: cancellation only
-        rewrites the state, so its identifier is still in the queue.
-
-        :returns: The claimed job and its payload, or ``None`` when the
-            wait elapsed or the job vanished.
-        :rtype: tuple[app.domain.Job, app.application.jobs.JobPayload]
-            | None
-        """
-        async with _reachable():
-            popped: list[bytes] | None = await self._client.blpop(
-                [JobKeys.queue], timeout=Claiming.timeout_seconds
-            )
-        if popped is None:
-            return None
-        identifier: str = popped[Claiming.popped_value].decode(
-            TextEncoding.UTF8
-        )
-        job_key, payload_key, image_key, _ = self._keys(identifier)
-        # One round trip for the three documents: the worker is the
-        # latency that matters least, but the connection is shared with
-        # every poll the transport is serving.
-        async with _reachable():
-            stored: tuple[bytes | None, ...] = await self._client.mget(
-                [job_key, payload_key, image_key]
-            )
-        job_document, payload_document, image = stored
-        if job_document is None or payload_document is None or image is None:
-            return None
-        job: Job = _JobDocument.model_validate_json(job_document).job()
-        if job.state is not JobState.QUEUED:
-            return None
-        document: _PayloadDocument = _PayloadDocument.model_validate_json(
-            payload_document
-        )
-        return job, document.payload(image)
 
     async def read(
         self, identifier: str
@@ -550,43 +537,60 @@ class RedisJobStore:
             finally:
                 tasks.cancel_scope.cancel()
 
-    async def write(self, job: Job, result: JobResult | None = None) -> None:
-        """Record a job's new state, and its result when it has one.
-
-        Queued as one transaction, so a caller that reads a terminal
-        state can never find the answer missing: the result is written
-        before the state that advertises it.
+    async def write(
+        self,
+        job: Job,
+        result: JobResult | None = None,
+        *,
+        attempt: int | None = None,
+    ) -> bool:
+        """Publish the next state while the attempt still owns the job.
 
         :param job: The moved job.
         :type job: app.domain.Job
         :param result: What it produced, when it produced anything.
         :type result: app.application.jobs.JobResult | None
+        :param attempt: The claim's fencing token, omitted for cancellation.
+        :type attempt: int | None
+        :returns: Whether the transition was committed.
+        :rtype: bool
         """
+        if attempt is None and job.state is not JobState.CANCELLED:
+            return False
         job_key, payload_key, image_key, result_key = self._keys(
             job.identifier
         )
-        ttl: int = self._policy.retention_seconds
-        async with (
-            _reachable(),
-            self._client.pipeline(transaction=True) as batch,
-        ):
-            if result is not None:
-                batch.set(
-                    result_key,
-                    _ResultDocument(
-                        body=result.body, error=result.error
-                    ).model_dump_json(),
-                    ex=ttl,
+        async with _reachable():
+            return (
+                await _WRITE(
+                    client=self._client,
+                    keys=[
+                        JobKeys.leases,
+                        JobKeys.attempts,
+                        job_key,
+                        payload_key,
+                        image_key,
+                        result_key,
+                        JobEvents.channel_prefix + job.identifier,
+                    ],
+                    args=[
+                        job.identifier,
+                        str() if attempt is None else attempt,
+                        self._policy.retention_seconds,
+                        _JobDocument.of(job).model_dump_json(),
+                        (
+                            str()
+                            if result is None
+                            else _ResultDocument(
+                                body=result.body, error=result.error
+                            ).model_dump_json()
+                        ),
+                        int(job.terminal),
+                        JobEvents.wakeup,
+                        JobState.QUEUED,
+                    ],
                 )
-            batch.set(job_key, _JobDocument.of(job).model_dump_json(), ex=ttl)
-            if job.terminal:
-                # The image is the bulk of a job and is of no use once
-                # the work is done, whatever the outcome.
-                batch.delete([payload_key, image_key])
-        # Wake watchers only after the state and result are readable.
-        with suppress(RedisError, OSError):
-            await self._client.publish(
-                JobEvents.channel_prefix + job.identifier, JobEvents.wakeup
+                == 1
             )
 
     async def depth(self) -> int:

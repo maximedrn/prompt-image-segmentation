@@ -11,7 +11,7 @@ from typing import final
 
 from app.application.jobs.results import SegmentSchema
 from app.application.policies import SegmentOptions
-from app.domain import JobStage
+from app.domain import Job, JobStage
 
 type ProgressReporter = Callable[[JobStage], None]
 """Reports entry into a stage from the inference thread."""
@@ -34,6 +34,18 @@ class JobPayload:
     options: SegmentOptions
     #: Where to post the outcome, when the caller asked for a push.
     callback_url: str | None = None
+    negative_prompt: str | None = None
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class JobClaim:
+    """One attempt, or the terminal failure committed by recovery."""
+
+    job: Job
+    payload: JobPayload
+    attempt: int
+    renew_every: float
 
 
 @final
@@ -81,6 +93,7 @@ class JobResult:
 
 __all__: list[str] = [
     "IdempotentRequest",
+    "JobClaim",
     "JobPayload",
     "JobResult",
     "ProgressReporter",

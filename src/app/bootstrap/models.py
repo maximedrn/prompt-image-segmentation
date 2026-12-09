@@ -46,6 +46,7 @@ class Application:
         options: SegmentOptions = _DEFAULT_OPTIONS,
         *,
         report: ProgressReporter | None = None,
+        negative_prompt: Prompt | None = None,
     ) -> SegmentOutcome:
         """Run a wired segmentation to completion.
 
@@ -61,6 +62,8 @@ class Application:
         :type options: app.application.policies.SegmentOptions
         :param report: Optional observer of the running stages.
         :type report: app.application.jobs.ProgressReporter | None
+        :param negative_prompt: Categories to exclude from positive masks.
+        :type negative_prompt: app.domain.Prompt | None
         :returns: The segmented image, or the typed failure that stopped
             it. Failures are values here, so the transport layer maps
             them with a match instead of a try block.
@@ -70,7 +73,14 @@ class Application:
             this is a defect.
         """
         return run(
-            self.backends[backend](image, prompt, person, options, report)
+            self.backends[backend](
+                image,
+                prompt,
+                person,
+                options,
+                report,
+                negative_prompt=negative_prompt,
+            )
         )
 
     def analyse_faces(self, image: SourceImage) -> PersonPayload:

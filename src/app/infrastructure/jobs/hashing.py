@@ -5,9 +5,9 @@ caller controls it, and reusing one for different work is a thing that
 happens. The hash is what distinguishes them, so what goes into it is
 the whole decision.
 
-Included: the image bytes, the prompt, the backend, the person mode and
-the segmentation options. Change any of those and you are asking for a
-different segmentation, which is a conflict rather than a retry.
+Included: the image bytes, the prompt, the backend, the person mode,
+the segmentation options and the normalized negative prompt when set.
+Omitting an unset negative prompt preserves existing request hashes.
 
 Excluded: the callback URL. It is the only field a caller can honestly
 change between attempts -- a first try aimed at a receiver that has
@@ -39,13 +39,16 @@ def _settings_of(payload: JobPayload) -> str:
     :returns: A canonical JSON document.
     :rtype: str
     """
+    settings: dict[str, object] = {
+        HashRules.prompt: payload.prompt,
+        HashRules.backend: payload.backend,
+        HashRules.person_mode: payload.person_mode,
+        HashRules.options: asdict(payload.options),
+    }
+    if payload.negative_prompt is not None:
+        settings[HashRules.negative_prompt] = payload.negative_prompt
     return dumps(
-        {
-            HashRules.prompt: payload.prompt,
-            HashRules.backend: payload.backend,
-            HashRules.person_mode: payload.person_mode,
-            HashRules.options: asdict(payload.options),
-        },
+        settings,
         sort_keys=HashRules.sort_keys,
         separators=HashRules.separators,
     )

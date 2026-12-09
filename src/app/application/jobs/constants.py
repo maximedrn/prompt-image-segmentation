@@ -28,6 +28,9 @@ class WorkerLog:
     job_raised: ClassVar[str] = "Job %s raised"
     job_defect: ClassVar[str] = "Job %s ended in a defect"
     progress_failed: ClassVar[str] = "Could not store progress for job %s"
+    renew_failed: ClassVar[str] = "Could not renew the lease for job %s"
+    claim_failed: ClassVar[str] = "Could not claim a queued job"
+    claim_retry_seconds: ClassVar[float] = 1.0
 
 
 @final
@@ -53,6 +56,9 @@ class ResultDescription:
         " threshold never certifies adulthood."
     )
     mask: ClassVar[str] = "Base64 PNG grayscale mask."
+    exclusion_mask: ClassVar[str] = (
+        "Base64 PNG union of accepted exclusions in original coordinates."
+    )
     image: ClassVar[str] = (
         "Base64 PNG of the source under bbox. Null when the caller declined"
         " cropping, since the uncropped image is the one it already holds."

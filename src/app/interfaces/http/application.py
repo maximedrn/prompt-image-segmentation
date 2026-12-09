@@ -156,6 +156,11 @@ def _segmenter(wired: Application) -> Segmenter:
             person,
             payload.options,
             report=report,
+            negative_prompt=(
+                None
+                if payload.negative_prompt is None
+                else Prompt.parse(payload.negative_prompt)
+            ),
         )
         match outcome:
             case NoDetection():
@@ -171,6 +176,11 @@ def _segmenter(wired: Application) -> Segmenter:
                         segmenter=payload.backend,
                         regions=RegionSchema.of_all(
                             outcome.regions, encode_png
+                        ),
+                        exclusion_mask=(
+                            None
+                            if outcome.exclusion_mask is None
+                            else encode_png(outcome.exclusion_mask)
                         ),
                     )
                 )

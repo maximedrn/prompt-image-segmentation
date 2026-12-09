@@ -17,20 +17,30 @@ store at all.
 # calls them, which is what ``allow-global-unused-variables`` flags.
 # pylint: disable=unused-variable
 
-from asyncio import run, wait_for
-from dataclasses import replace
+from asyncio import Event, create_task, run, sleep, wait_for
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict, replace
+from json import dumps
 from os import environ
-from typing import Final
+from threading import Event as ThreadEvent
+from typing import Final, final
 
 import pytest
+from anyio import from_thread
 from coredis import Redis
 from coredis.exceptions import RedisError
 
 from app.application.capabilities import JobStore
-from app.application.jobs import IdempotentRequest, JobPayload, JobResult
+from app.application.jobs import (
+    IdempotentRequest,
+    JobClaim,
+    JobPayload,
+    JobResult,
+    ProgressReporter,
+)
 from app.application.jobs.results import SegmentSchema
 from app.application.policies import JobBackend, JobPolicy, SegmentOptions
+from app.application.use_cases.process_job import process
 from app.domain import (
     Admission,
     Job,
@@ -61,6 +71,9 @@ DEPTH: Final[int] = 10
 ACCEPTED_AT: Final[float] = 1000.0
 STARTED_AT: Final[float] = 1001.0
 FINISHED_AT: Final[float] = 1002.0
+RECOVERY_LEASE: Final[float] = 0.2
+RECOVERY_ATTEMPTS: Final[int] = 2
+SYNC_TIMEOUT: Final[float] = 5.0
 #: Memory first: it needs nothing, so a failure there is the store's
 #: own and not the server's.
 BACKENDS: Final[tuple[JobBackend, ...]] = (
@@ -75,6 +88,10 @@ BOTH_BACKENDS = pytest.mark.parametrize(
 
 #: One caller, since these scenarios are about keys and not identity.
 SCOPE: Final[str] = "scope-a"
+SEGMENTATION_HASH: Final[str] = (
+    "a537578eed50b02f1d4a294345fcd11dc06d66a99d018cb07575afb4752886a7"
+)
+NEGATIVE_PROMPT: Final[str] = "face.eyes"
 
 
 def _payload() -> JobPayload:
@@ -103,7 +120,9 @@ def _payload() -> JobPayload:
 
 
 def _scenario(
-    body: Callable[[JobStore], Awaitable[None]], backend: JobBackend
+    body: Callable[[JobStore], Awaitable[None]],
+    backend: JobBackend,
+    policy: JobPolicy | None = None,
 ) -> None:
     """Run one scenario against an empty store of the given backend.
 
@@ -117,8 +136,10 @@ def _scenario(
         collections.abc.Awaitable[None]]
     :param backend: Which implementation to hold to the scenario.
     :type backend: app.application.policies.JobBackend
+    :param policy: Override the usual queue settings.
+    :type policy: app.application.policies.JobPolicy | None
     """
-    policy: JobPolicy = JobPolicy(
+    policy = policy or JobPolicy(
         url=URL,
         retention_seconds=RETENTION,
         max_queue_depth=DEPTH,
@@ -152,6 +173,251 @@ def _scenario(
     run(main())
 
 
+def _recovery_policy(backend: JobBackend) -> JobPolicy:
+    return JobPolicy(
+        url=URL,
+        retention_seconds=RETENTION,
+        max_queue_depth=DEPTH,
+        backend=backend,
+        lease_seconds=RECOVERY_LEASE,
+        max_attempts=RECOVERY_ATTEMPTS,
+    )
+
+
+def _simulated_segment(
+    payload: JobPayload, report: ProgressReporter
+) -> JobResult:
+    report(JobStage.DETECTING)
+    report(JobStage.REFINING)
+    report(JobStage.ENCODING)
+    return JobResult(body=segment_body(payload.prompt))
+
+
+@final
+class _Notifications:
+    """Collect the terminal snapshots sent by the worker."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[Job, JobResult | None, str]] = []
+
+    async def notify(
+        self, job: Job, result: JobResult | None, callback_url: str
+    ) -> None:
+        """Record the delivered outcome.
+
+        :param job: Terminal snapshot.
+        :type job: app.domain.Job
+        :param result: Stored outcome.
+        :type result: app.application.jobs.JobResult | None
+        :param callback_url: Address supplied with the job.
+        :type callback_url: str
+        """
+        self.sent.append((job, result, callback_url))
+
+
+def test_a_replacement_redis_worker_fences_a_paused_worker() -> None:
+    """Only the replacement may publish after the first worker's lease."""
+    policy: JobPolicy = _recovery_policy(JobBackend.REDIS)
+
+    async def scenario(store: JobStore) -> None:
+        """Let one inference finish after the replacement has committed."""
+        started: Event = Event()
+        release: ThreadEvent = ThreadEvent()
+        notifications: _Notifications = _Notifications()
+
+        def paused(payload: JobPayload, report: ProgressReporter) -> JobResult:
+            """Simulate a worker paused after the first milestone."""
+            report(JobStage.DETECTING)
+            from_thread.run_sync(started.set)
+            assert release.wait(SYNC_TIMEOUT)
+            return JobResult(body=segment_body(payload.prompt + " stale"))
+
+        payload: JobPayload = _payload()
+        job: Job = queued(FIRST_JOB, ACCEPTED_AT)
+        await store.enqueue(job, payload)
+        first = await store.claim()
+        assert first is not None
+        assert not await store.write(cancel(job, STARTED_AT))
+        stalled = replace(first, renew_every=SYNC_TIMEOUT)
+
+        async def replace_worker(replacement: JobStore) -> None:
+            """Complete recovery before the first worker returns."""
+            await wait_for(started.wait(), SYNC_TIMEOUT)
+            next_attempt = await replacement.claim()
+            assert next_attempt is not None
+            assert next_attempt.attempt > first.attempt
+            assert next_attempt.job.progress is not None
+            assert next_attempt.job.progress.stage is JobStage.DETECTING
+            await process(
+                replacement, _simulated_segment, next_attempt, notifications
+            )
+
+        async with connect(policy) as client:
+            worker = create_task(
+                process(store, paused, stalled, notifications)
+            )
+            try:
+                await replace_worker(RedisJobStore(client, policy))
+            finally:
+                release.set()
+                await worker
+        found = await store.read(FIRST_JOB)
+        assert found is not None
+        assert found[1] == JobResult(body=segment_body(payload.prompt))
+        assert notifications.sent == [(*found, payload.callback_url)]
+
+    _scenario(scenario, JobBackend.REDIS, policy)
+
+
+@BOTH_BACKENDS
+def test_a_live_worker_renews_its_lease(backend: JobBackend) -> None:
+    """Inference can take several lease intervals and still finish."""
+
+    async def scenario(store: JobStore) -> None:
+        """Block inference for several lease periods."""
+
+        def slow(payload: JobPayload, report: ProgressReporter) -> JobResult:
+            """Run the fixture after the initial lease would have expired."""
+            from_thread.run(sleep, RECOVERY_LEASE * 2.5)
+            return _simulated_segment(payload, report)
+
+        await store.enqueue(queued(FIRST_JOB, ACCEPTED_AT), _payload())
+        claim = await store.claim()
+        assert claim is not None
+        await process(store, slow, claim)
+        found = await store.read(FIRST_JOB)
+        assert found is not None
+        assert found[0].state is JobState.SUCCEEDED
+
+    _scenario(scenario, backend, _recovery_policy(backend))
+
+
+@BOTH_BACKENDS
+def test_expired_attempt_cannot_change_progress_or_complete(
+    backend: JobBackend,
+) -> None:
+    """Resume with the initial payload and the already-published progress."""
+
+    async def scenario(store: JobStore) -> None:
+        """Leave one worker's attempt behind and run with the next one."""
+        job: Job = queued(FIRST_JOB, ACCEPTED_AT)
+        payload: JobPayload = _payload()
+        await store.enqueue(job, payload)
+        first = await store.claim()
+        assert first is not None
+        running = advance(
+            start(first.job, STARTED_AT), JobStage.DETECTING, STARTED_AT
+        )
+        assert await store.write(running, attempt=first.attempt)
+
+        await sleep(RECOVERY_LEASE * 1.5)
+        late = advance(running, JobStage.REFINING, FINISHED_AT)
+        assert not await store.renew(FIRST_JOB, first.attempt)
+        assert not await store.write(late, attempt=first.attempt)
+        second = await store.claim()
+        assert second is not None
+        assert second.job == running
+        assert second.payload == payload
+        assert second.attempt > first.attempt
+        assert not await store.write(
+            succeed(late, FINISHED_AT),
+            JobResult(body=segment_body("late result")),
+            attempt=first.attempt,
+        )
+        await process(store, _simulated_segment, second)
+
+        found = await store.read(FIRST_JOB)
+        assert found is not None
+        finished, result = found
+        assert finished.state is JobState.SUCCEEDED
+        assert finished.milestones[:2] == running.milestones
+        assert result == JobResult(body=segment_body(payload.prompt))
+
+    _scenario(scenario, backend, _recovery_policy(backend))
+
+
+@BOTH_BACKENDS
+def test_expiration_after_last_attempt_publishes_one_terminal_failure(
+    backend: JobBackend,
+) -> None:
+    """The recovery cycle terminates repeated losses and returns a failure."""
+
+    async def scenario(store: JobStore) -> None:
+        """Expire every attempt, including an attempt lost before startup."""
+        await store.enqueue(queued(FIRST_JOB, ACCEPTED_AT), _payload())
+        for _ in range(RECOVERY_ATTEMPTS):
+            attempt = await store.claim()
+            assert attempt is not None
+            assert not attempt.job.terminal
+            await sleep(RECOVERY_LEASE * 1.5)
+
+        failure = await store.claim()
+        assert failure is not None
+        assert failure.job.state is JobState.FAILED
+        found = await store.read(FIRST_JOB)
+        assert found == (failure.job, JobResult(error="internal"))
+        notifications: _Notifications = _Notifications()
+        await process(store, _simulated_segment, failure, notifications)
+        assert found is not None
+        assert notifications.sent == [
+            (*found, failure.payload.callback_url),
+        ]
+
+        await store.enqueue(queued(SECOND_JOB, ACCEPTED_AT), _payload())
+        fresh = await store.claim()
+        assert fresh is not None
+        assert fresh.job.identifier == SECOND_JOB
+
+    _scenario(scenario, backend, _recovery_policy(backend))
+
+
+def test_redis_claims_an_existing_queue_entry_without_lease_metadata() -> None:
+    """The previous Redis queue and job documents still get processed."""
+    policy: JobPolicy = _recovery_policy(JobBackend.REDIS)
+
+    async def scenario(store: JobStore) -> None:
+        """Insert the Redis documents emitted before leases existed."""
+        job: Job = queued(FIRST_JOB, ACCEPTED_AT)
+        payload: JobPayload = _payload()
+        async with connect(policy) as client:
+            await client.set(
+                f"job:{FIRST_JOB}",
+                dumps({
+                    "identifier": FIRST_JOB,
+                    "state": "queued",
+                    "created_at": ACCEPTED_AT,
+                    "updated_at": ACCEPTED_AT,
+                    "error": None,
+                }),
+                ex=RETENTION,
+            )
+            await client.set(
+                f"job:payload:{FIRST_JOB}",
+                dumps({
+                    "prompt": payload.prompt,
+                    "backend": payload.backend,
+                    "person_mode": payload.person_mode,
+                    "options": asdict(payload.options),
+                    "callback_url": payload.callback_url,
+                    "obsolete_field": True,
+                }),
+                ex=RETENTION,
+            )
+            await client.set(
+                f"job:image:{FIRST_JOB}", payload.image, ex=RETENTION
+            )
+            await client.rpush("jobs:queue", [FIRST_JOB])
+        claimed = await store.claim()
+        assert claimed is not None
+        assert (claimed.job, claimed.payload) == (job, payload)
+        await process(store, _simulated_segment, claimed)
+        found = await store.read(FIRST_JOB)
+        assert found is not None
+        assert found[0].state is JobState.SUCCEEDED
+
+    _scenario(scenario, JobBackend.REDIS, policy)
+
+
 def test_redis_watcher_wakes_on_a_committed_update() -> None:
     """One write wakes both watchers and makes the new state readable."""
 
@@ -161,11 +427,13 @@ def test_redis_watcher_wakes_on_a_committed_update() -> None:
         job: Job = queued(FIRST_JOB, ACCEPTED_AT)
         running: Job = start(job, STARTED_AT)
         await store.enqueue(job, _payload())
+        claimed = await store.claim()
+        assert claimed is not None
         async with (
             store.watch(FIRST_JOB) as first,
             store.watch(FIRST_JOB) as second,
         ):
-            await store.write(running)
+            assert await store.write(running, attempt=claimed.attempt)
             await wait_for(first(), timeout=0.5)
             await wait_for(second(), timeout=0.5)
             snapshot: tuple[Job, JobResult | None] | None = await store.read(
@@ -186,13 +454,13 @@ def test_a_payload_survives_the_round_trip(backend: JobBackend) -> None:
         :param store: The store under test.
         :type store: app.application.capabilities.JobStore
         """
-        sent: JobPayload = _payload()
+        sent: JobPayload = replace(_payload(), negative_prompt=NEGATIVE_PROMPT)
         await store.enqueue(queued("round-trip", ACCEPTED_AT), sent)
         assert await store.depth() == ONE_JOB
 
-        claimed: tuple[Job, JobPayload] | None = await store.claim()
+        claimed: JobClaim | None = await store.claim()
         assert claimed is not None
-        received: JobPayload = claimed[1]
+        received: JobPayload = claimed.payload
         assert received == sent
         # Claiming is what removes it from the queue.
         assert not await store.depth()
@@ -214,11 +482,13 @@ def test_the_result_appears_only_once_the_job_is_terminal(
         """
         job: Job = queued("staged", ACCEPTED_AT)
         await store.enqueue(job, _payload())
+        claimed = await store.claim()
+        assert claimed is not None
 
         running: Job = advance(
             start(job, STARTED_AT), JobStage.DETECTING, STARTED_AT
         )
-        await store.write(running)
+        assert await store.write(running, attempt=claimed.attempt)
         midway: tuple[Job, JobResult | None] | None = await store.read(
             "staged"
         )
@@ -229,7 +499,11 @@ def test_the_result_appears_only_once_the_job_is_terminal(
         assert midway[1] is None
 
         body: SegmentSchema = segment_body()
-        await store.write(succeed(running, FINISHED_AT), JobResult(body=body))
+        assert await store.write(
+            succeed(running, FINISHED_AT),
+            JobResult(body=body),
+            attempt=claimed.attempt,
+        )
         finished: tuple[Job, JobResult | None] | None = await store.read(
             "staged"
         )
@@ -272,7 +546,7 @@ def test_a_cancelled_job_is_never_handed_to_a_worker(
         """
         job: Job = queued("withdrawn", ACCEPTED_AT)
         await store.enqueue(job, _payload())
-        await store.write(cancel(job, STARTED_AT))
+        assert await store.write(cancel(job, STARTED_AT))
 
         assert await store.claim() is None
 
@@ -291,10 +565,14 @@ def test_a_finished_job_stops_holding_its_image(backend: JobBackend) -> None:
         """
         job: Job = queued("bulky", ACCEPTED_AT)
         await store.enqueue(job, _payload())
+        claimed = await store.claim()
+        assert claimed is not None
         running: Job = start(job, STARTED_AT)
-        await store.write(running)
-        await store.write(
-            succeed(running, FINISHED_AT), JobResult(body=segment_body())
+        assert await store.write(running, attempt=claimed.attempt)
+        assert await store.write(
+            succeed(running, FINISHED_AT),
+            JobResult(body=segment_body()),
+            attempt=claimed.attempt,
         )
 
         # The job itself is still readable; only the payload is gone.
@@ -397,6 +675,17 @@ def test_an_identical_submission_replays_the_first_job(
         assert await store.read(SECOND_JOB) is None
 
     _scenario(scenario, backend)
+
+
+def test_segmentation_preserves_the_previous_request_fingerprint() -> None:
+    """Identical segmentation requests still replay existing submissions."""
+    assert request_hash(_payload()) == SEGMENTATION_HASH
+
+
+def test_negative_prompt_changes_the_request_fingerprint() -> None:
+    """A request to exclude categories gets its own idempotency identity."""
+    payload: JobPayload = replace(_payload(), negative_prompt=NEGATIVE_PROMPT)
+    assert request_hash(payload) != SEGMENTATION_HASH
 
 
 @BOTH_BACKENDS

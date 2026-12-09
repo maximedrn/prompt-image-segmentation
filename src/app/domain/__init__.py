@@ -50,6 +50,7 @@ from app.domain.segmentation.rules import (
     clamp_percentage,
     crop_to_bbox,
     is_reliable,
+    subtract_mask,
     union_masks,
 )
 from app.domain.types import (
@@ -114,5 +115,6 @@ __all__: list[str] = [
     "queued",
     "start",
     "succeed",
+    "subtract_mask",
     "union_masks",
 ]

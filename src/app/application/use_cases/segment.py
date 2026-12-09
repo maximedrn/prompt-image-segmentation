@@ -1,14 +1,15 @@
 """Segment an image from a text prompt."""
 
-from typing import Final
+from typing import Final, Never
 
-from stateless.effect import throw, throws
+from stateless.effect import Effect, throw, throws
 
 from app.application.capabilities import MaskDilator
 from app.application.effects import (
     Detect,
     Refine,
     SegmentEffect,
+    SegmentFailure,
     need_mask_dilator,
     need_mask_refiner,
     need_object_detector,
@@ -39,6 +40,7 @@ from app.domain import (
     clamp_score,
     crop_to_bbox,
     is_reliable,
+    subtract_mask,
     union_masks,
 )
 
@@ -85,6 +87,8 @@ def _region(
     detection: Detection,
     dilator: MaskDilator,
     options: ResolvedOptions,
+    *,
+    exclusion: MaskArray | None,
 ) -> SegmentRegion:
     """Shape one mask the way the caller asked for it.
 
@@ -98,23 +102,25 @@ def _region(
     :type dilator: app.application.capabilities.MaskDilator
     :param options: Resolved per-request options.
     :type options: app.application.policies.ResolvedOptions
+    :param exclusion: Accepted exclusions on the full source grid.
+    :type exclusion: app.domain.MaskArray | None
     :returns: The region, cropped and dilated as requested.
     :rtype: app.domain.SegmentRegion
     """
     bbox: BBox = bbox_from_mask(mask, options.padding_percentage)
-    if not options.crop:
-        return SegmentRegion(
-            bbox=bbox,
-            mask=dilator.dilate(mask, options.dilation_percentage),
-            image=None,
-            detection=detection,
+    shaped: MaskArray = crop_to_bbox(mask, bbox) if options.crop else mask
+    dilated: MaskArray = dilator.dilate(shaped, options.dilation_percentage)
+    if exclusion is not None:
+        excluded: MaskArray = (
+            crop_to_bbox(exclusion, bbox) if options.crop else exclusion
         )
+        dilated = subtract_mask(dilated, excluded)
+        if not options.crop:
+            bbox = bbox_from_mask(dilated, options.padding_percentage)
     return SegmentRegion(
         bbox=bbox,
-        mask=dilator.dilate(
-            crop_to_bbox(mask, bbox), options.dilation_percentage
-        ),
-        image=crop_to_bbox(image.pixels, bbox),
+        mask=dilated,
+        image=crop_to_bbox(image.pixels, bbox) if options.crop else None,
         detection=detection,
     )
 
@@ -124,6 +130,7 @@ def _regions(
     image: SourceImage,
     dilator: MaskDilator,
     options: ResolvedOptions,
+    exclusion: MaskArray | None,
 ) -> tuple[SegmentRegion, ...]:
     """Shape the retained masks into the regions the caller asked for.
 
@@ -136,13 +143,17 @@ def _regions(
     :type dilator: app.application.capabilities.MaskDilator
     :param options: Resolved per-request options.
     :type options: app.application.policies.ResolvedOptions
+    :param exclusion: Accepted exclusions on the full source grid.
+    :type exclusion: app.domain.MaskArray | None
     :returns: One region per detection when split, otherwise a single
         region for their union.
     :rtype: tuple[app.domain.SegmentRegion, ...]
     """
     if options.split_masks:
         return tuple(
-            _region(mask, image, detection, dilator, options)
+            _region(
+                mask, image, detection, dilator, options, exclusion=exclusion
+            )
             for mask, detection in retained
         )
     # The union answers for its weakest member: one poor mask in the
@@ -158,6 +169,109 @@ def _regions(
             weakest,
             dilator,
             options,
+            exclusion=exclusion,
+        ),
+    )
+
+
+type RetainedMasks = tuple[tuple[MaskArray, Detection], ...]
+
+
+def _retained_masks(
+    boxes: tuple[PixelBox, ...],
+    detection_scores: tuple[float, ...],
+    masks: tuple[MaskArray, ...],
+    mask_scores: tuple[float, ...],
+    minimum_confidence: float,
+) -> RetainedMasks:
+    """Pair masks with their detections after applying the confidence floor.
+
+    :param boxes: Detector boxes for one prompt.
+    :type boxes: tuple[app.domain.PixelBox, ...]
+    :param detection_scores: Detector score for each box.
+    :type detection_scores: tuple[float, ...]
+    :param masks: Refined masks in detector order.
+    :type masks: tuple[app.domain.MaskArray, ...]
+    :param mask_scores: Refiner score for each mask.
+    :type mask_scores: tuple[float, ...]
+    :param minimum_confidence: Minimum combined score to retain.
+    :type minimum_confidence: float
+    :returns: Retained masks and detections for that prompt.
+    :rtype: tuple[tuple[app.domain.MaskArray, app.domain.Detection], ...]
+    """
+    scored: tuple[Detection, ...] = _score_detections(
+        boxes, detection_scores, mask_scores
+    )
+    kept: frozenset[Detection] = frozenset(
+        above_confidence(scored, minimum_confidence)
+    )
+    return tuple(
+        (mask, detection)
+        for mask, detection in zip(masks, scored)
+        if detection in kept
+    )
+
+
+def _refine_categories(
+    image: SourceImage,
+    prompt: Prompt,
+    negative_prompt: Prompt | None,
+    minimum_confidence: float,
+    *,
+    detect: Detect,
+    refine: Refine,
+    report: ProgressReporter | None,
+) -> Effect[Never, SegmentFailure, tuple[RetainedMasks, RetainedMasks]]:
+    """Detect the captions separately and refine both groups in one batch.
+
+    :param image: Decoded source image.
+    :type image: app.domain.SourceImage
+    :param prompt: Positive detection caption.
+    :type prompt: app.domain.Prompt
+    :param negative_prompt: Optional exclusion caption.
+    :type negative_prompt: app.domain.Prompt | None
+    :param minimum_confidence: Combined confidence required for either group.
+    :type minimum_confidence: float
+    :param detect: Operation detecting one caption.
+    :type detect: app.application.effects.Detect
+    :param refine: Operation refining selected boxes on the source grid.
+    :type refine: app.application.effects.Refine
+    :param report: Optional observer of the running stages.
+    :type report: app.application.jobs.ProgressReporter | None
+    :returns: An effect yielding retained positive and negative masks.
+    :rtype: stateless.effect.Effect
+    """
+    if report is not None:
+        report(JobStage.DETECTING)
+    boxes, detection_scores = yield from detect(image, prompt)
+    if not boxes:
+        yield from throw(NoDetection(prompt=prompt.text))
+    negative_boxes: tuple[PixelBox, ...] = ()
+    negative_scores: tuple[float, ...] = ()
+    if negative_prompt is not None:
+        negative_boxes, negative_scores = yield from detect(
+            image, negative_prompt
+        )
+
+    if report is not None:
+        report(JobStage.REFINING)
+    # One refinement pass shares the image encoding across both groups.
+    masks, mask_scores = yield from refine(image, boxes + negative_boxes)
+    positive_count: int = len(boxes)
+    return (
+        _retained_masks(
+            boxes,
+            detection_scores,
+            masks[:positive_count],
+            mask_scores[:positive_count],
+            minimum_confidence,
+        ),
+        _retained_masks(
+            negative_boxes,
+            negative_scores,
+            masks[positive_count:],
+            mask_scores[positive_count:],
+            minimum_confidence,
         ),
     )
 
@@ -168,6 +282,8 @@ def segment(
     person: PersonPayload | None = None,
     options: SegmentOptions = _DEFAULT_OPTIONS,
     report: ProgressReporter | None = None,
+    *,
+    negative_prompt: Prompt | None = None,
 ) -> SegmentEffect:
     """Detect, refine, filter, shape and score one image.
 
@@ -181,6 +297,8 @@ def segment(
     :type options: app.application.policies.SegmentOptions
     :param report: Optional observer of the running stages.
     :type report: app.application.jobs.ProgressReporter | None
+    :param negative_prompt: Categories to exclude from positive masks.
+    :type negative_prompt: app.domain.Prompt | None
     :returns: The effect producing the shaped, scored result.
     :rtype: app.application.effects.SegmentEffect
     """
@@ -194,30 +312,27 @@ def segment(
     policy: SegmentationPolicy = yield from need_segmentation_policy()
     resolved: ResolvedOptions = resolve_options(options, policy)
 
-    if report is not None:
-        report(JobStage.DETECTING)
-    boxes, detection_scores = yield from detect(image, prompt)
-    if not boxes:
-        yield from throw(NoDetection(prompt=prompt.text))
-
-    if report is not None:
-        report(JobStage.REFINING)
-    masks, mask_scores = yield from refine(image, boxes)
-    scored: tuple[Detection, ...] = _score_detections(
-        boxes, detection_scores, mask_scores
-    )
-
-    # Masks are index-aligned with `scored`, so the rule decides which
-    # detections survive and the pairing carries their masks along.
-    kept: frozenset[Detection] = frozenset(
-        above_confidence(scored, resolved.minimum_confidence)
-    )
-    retained: tuple[tuple[MaskArray, Detection], ...] = tuple(
-        (mask, detection)
-        for mask, detection in zip(masks, scored)
-        if detection in kept
+    retained, excluded = yield from _refine_categories(
+        image,
+        prompt,
+        negative_prompt,
+        resolved.minimum_confidence,
+        detect=detect,
+        refine=refine,
+        report=report,
     )
     if not retained:
+        yield from throw(NoDetection(prompt=prompt.text))
+
+    exclusion: MaskArray | None = (
+        union_masks(tuple(mask for mask, _ in excluded)) if excluded else None
+    )
+    regions: tuple[SegmentRegion, ...] = _regions(
+        retained, image, dilator, resolved, exclusion
+    )
+    if exclusion is not None and not any(
+        region.mask.any() for region in regions
+    ):
         yield from throw(NoDetection(prompt=prompt.text))
 
     detections: tuple[Detection, ...] = tuple(
@@ -225,11 +340,12 @@ def segment(
     )
     confidence: float = min(detection.confidence for detection in detections)
     return SegmentedImage(
-        regions=_regions(retained, image, dilator, resolved),
+        regions=regions,
         detections=detections,
         confidence=confidence,
         reliable=is_reliable(confidence, policy.reliability_threshold),
         person=person,
+        exclusion_mask=exclusion,
     )
 
 

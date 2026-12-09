@@ -149,6 +149,7 @@ async def create_job(
     settings: Settings = settings_of(request)
     payload: bytes = await accepted_bytes(form.image, settings)
     prompt: Prompt = Prompt.parse(form.prompt)
+    negative: Prompt | None = Prompt.optional_categories(form.negative_prompt)
 
     application: Application = application_of(request)
     store: JobStore = store_of(request)
@@ -188,6 +189,7 @@ async def create_job(
         person_mode=form.person_mode,
         options=form.to_options(),
         callback_url=form.callback_url,
+        negative_prompt=None if negative is None else negative.text,
     )
     if not key_within_limit(idempotency_key):
         return failure_response(
@@ -317,15 +319,19 @@ async def cancel_job(
             HTTPStatus.NOT_FOUND, ErrorCode.UNKNOWN_JOB, JobMessage.unknown
         )
     job, _ = found
-    if job.state is not JobState.QUEUED:
-        return failure_response(
-            HTTPStatus.CONFLICT,
-            ErrorCode.ALREADY_STARTED,
-            JobMessage.already_started,
-        )
-    cancelled: Job = cancel(job, time())
-    await store.write(cancelled)
-    return JobSchema.of(cancelled)
+    if job.state is JobState.QUEUED:
+        cancelled: Job = cancel(job, time())
+        if await store.write(cancelled):
+            return JobSchema.of(cancelled)
+        if await store.read(identifier) is None:
+            return failure_response(
+                HTTPStatus.NOT_FOUND, ErrorCode.UNKNOWN_JOB, JobMessage.unknown
+            )
+    return failure_response(
+        HTTPStatus.CONFLICT,
+        ErrorCode.ALREADY_STARTED,
+        JobMessage.already_started,
+    )
 
 
 __all__: list[str] = [

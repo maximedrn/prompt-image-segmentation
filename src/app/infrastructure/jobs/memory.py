@@ -21,9 +21,15 @@ from dataclasses import dataclass
 from time import monotonic, time
 from typing import final
 
-from app.application.jobs import IdempotentRequest, JobPayload, JobResult
+from app.application.jobs import (
+    IdempotentRequest,
+    JobClaim,
+    JobFailure,
+    JobPayload,
+    JobResult,
+)
 from app.application.policies import JobPolicy
-from app.domain import Admission, Job, JobState
+from app.domain import Admission, Job, JobState, fail
 from app.infrastructure.jobs.constants import Claiming
 
 
@@ -36,6 +42,12 @@ class _Entry:
     payload: JobPayload | None
     result: JobResult | None
     expires_at: float
+    attempt: int = 0
+    leased_until: float = 0.0
+
+    def owns(self, attempt: int) -> bool:
+        """Check the fence and expiry before mutating an attempt."""
+        return self.attempt == attempt and monotonic() < self.leased_until
 
 
 def _claim_key(idempotency: IdempotentRequest) -> tuple[str, str]:
@@ -187,39 +199,82 @@ class InMemoryJobStore:
         self._arrived.set()
         return Admission.accepted(position)
 
-    def _take(self) -> tuple[Job, JobPayload] | None:
+    def _recover(self, now: float) -> _Entry | None:
+        expired = (
+            entry
+            for entry in self._entries.values()
+            if 0 < entry.leased_until <= now
+        )
+        return min(expired, key=lambda entry: entry.leased_until, default=None)
+
+    def _take(self) -> _Entry | None:
         # A cancelled job is skipped rather than run: cancellation only
         # rewrites the state, so its identifier is still in the queue.
         while self._queue:  # pylint: disable=while-used
             entry: _Entry | None = self._entries.get(self._queue.popleft())
             if entry is None or entry.payload is None:
                 continue
-            if entry.job.state is JobState.QUEUED:
-                return entry.job, entry.payload
+            if entry.job.state is JobState.QUEUED and not entry.attempt:
+                return entry
         return None
 
-    async def claim(self) -> tuple[Job, JobPayload] | None:
-        """Take the next job off the queue, waiting briefly for one.
+    def _lease(self, entry: _Entry, now: float) -> JobClaim | None:
+        if (payload := entry.payload) is None:
+            return None
+        if entry.attempt >= self._policy.max_attempts:
+            entry.job = fail(entry.job, JobFailure.defect, time())
+            entry.result = JobResult(error=JobFailure.defect)
+            entry.leased_until = 0
+            entry.payload = None
+            entry.expires_at = self._expiry()
+        else:
+            entry.attempt += 1
+            entry.leased_until = now + self._policy.lease_seconds
+            entry.expires_at = self._expiry() + self._policy.lease_seconds
+        return JobClaim(
+            entry.job, payload, entry.attempt, self._policy.renew_every
+        )
 
-        :returns: The claimed job and its payload, or ``None`` when the
-            wait elapsed with nothing to do.
-        :rtype: tuple[app.domain.Job, app.application.jobs.JobPayload]
-            | None
+    async def claim(self) -> JobClaim | None:
+        """Take the next job, giving an expired attempt priority.
+
+        :returns: The claimed job or ``None`` when the wait elapsed.
+        :rtype: app.application.jobs.JobClaim | None
         """
         deadline: float = monotonic() + Claiming.timeout_seconds
         while True:  # pylint: disable=while-used
             self._purge()
-            if (claimed := self._take()) is not None:
-                return claimed
+            now: float = monotonic()
+            if (entry := self._recover(now) or self._take()) is not None:
+                return self._lease(entry, now)
             self._arrived.clear()
-            if (remaining := deadline - monotonic()) <= 0:
+            if (remaining := deadline - now) <= 0:
                 return None
             try:
-                await wait_for(self._arrived.wait(), remaining)
-            # Nothing arrived in the window, which is how a shutdown
-            # gets its chance to stop the loop.
+                await wait_for(
+                    self._arrived.wait(),
+                    min(remaining, Claiming.recheck_seconds),
+                )
             except AsyncTimeoutError:
-                return None
+                continue
+
+    async def renew(self, identifier: str, attempt: int) -> bool:
+        """Extend an active lease and keep its payload available.
+
+        :param identifier: The job identity.
+        :type identifier: str
+        :param attempt: The claim's fencing token.
+        :type attempt: int
+        :returns: Whether the attempt still owns the job.
+        :rtype: bool
+        """
+        self._purge()
+        entry: _Entry | None = self._entries.get(identifier)
+        if entry is None or not entry.owns(attempt):
+            return False
+        entry.leased_until = monotonic() + self._policy.lease_seconds
+        entry.expires_at = self._expiry() + self._policy.lease_seconds
+        return True
 
     async def read(
         self, identifier: str
@@ -240,32 +295,46 @@ class InMemoryJobStore:
             return entry.job, None
         return entry.job, entry.result
 
-    async def write(self, job: Job, result: JobResult | None = None) -> None:
+    async def write(
+        self,
+        job: Job,
+        result: JobResult | None = None,
+        *,
+        attempt: int | None = None,
+    ) -> bool:
         """Record a job's new state, and its result when it has one.
 
         :param job: The moved job.
         :type job: app.domain.Job
         :param result: What it produced, when it produced anything.
         :type result: app.application.jobs.JobResult | None
+        :param attempt: The claim's fencing token, omitted for cancellation.
+        :type attempt: int | None
+        :returns: Whether the transition was committed.
+        :rtype: bool
         """
         self._purge()
-        existing: _Entry | None = self._entries.get(job.identifier)
-        payload: JobPayload | None = (
-            None if existing is None else existing.payload
+        if (entry := self._entries.get(job.identifier)) is None:
+            return False
+        allowed: bool = (
+            (
+                not entry.attempt
+                and entry.job.state is JobState.QUEUED
+                and job.state is JobState.CANCELLED
+            )
+            if attempt is None
+            else entry.owns(attempt)
         )
+        if not allowed:
+            return False
+        entry.job = job
+        if result is not None:
+            entry.result = result
         if job.terminal:
-            # The image is the bulk of a job and is of no use once the
-            # work is done, whatever the outcome.
-            payload = None
-        # A write without a result leaves the stored one alone, exactly
-        # as the Redis backend does by not touching its result key.
-        kept: JobResult | None = None if existing is None else existing.result
-        self._entries[job.identifier] = _Entry(
-            job=job,
-            payload=payload,
-            result=kept if result is None else result,
-            expires_at=self._expiry(),
-        )
+            entry.payload = None
+            entry.leased_until = 0
+            entry.expires_at = self._expiry()
+        return True
 
     async def depth(self) -> int:
         """Report how many jobs are waiting.

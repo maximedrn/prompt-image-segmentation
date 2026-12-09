@@ -26,6 +26,7 @@ from app.interfaces.http.constants import (
 )
 from app.interfaces.http.schemas import JsonValue
 from app.settings import AuthMode, Settings
+from tests.conftest import segment_body
 
 type Document = dict[str, JsonValue]
 
@@ -44,6 +45,40 @@ DOCUMENTATION: Final[tuple[str, ...]] = (
     HttpRoute.redoc,
     HttpRoute.openapi,
 )
+SCHEMAS: Final[str] = "schemas"
+SCHEMA_PROPERTIES: Final[str] = "properties"
+FORM_SCHEMA: Final[str] = "SegmentForm"
+RESULT_SCHEMA: Final[str] = "SegmentSchema"
+REGION_SCHEMA: Final[str] = "RegionSchema"
+FORM_PROPERTIES: Final[frozenset[str]] = frozenset({
+    "image",
+    "prompt",
+    "negative_prompt",
+    "person_mode",
+    "segmenter",
+    "callback_url",
+    "minimum_confidence",
+    "dilation_percentage",
+    "padding_percentage",
+    "split_masks",
+    "crop",
+})
+RESULT_PROPERTIES: Final[frozenset[str]] = frozenset({
+    "prompt",
+    "regions",
+    "detections",
+    "confidence",
+    "reliable",
+    "segmenter",
+    "person",
+    "exclusion_mask",
+})
+REGION_PROPERTIES: Final[frozenset[str]] = frozenset({
+    "bbox",
+    "mask",
+    "image",
+    "detection",
+})
 #: Every route the document is expected to carry. The socket is absent
 #: on purpose: OpenAPI cannot describe one.
 DOCUMENTED_ROUTES: Final[tuple[tuple[str, str], ...]] = (
@@ -120,6 +155,38 @@ def test_every_route_is_documented(document: Document) -> None:
     :type document: dict[str, JsonValue]
     """
     assert set(_operations(document)) == set(DOCUMENTED_ROUTES)
+
+
+def test_job_contract_contains_only_segmentation_fields(
+    document: Document,
+) -> None:
+    """Document the segmentation form, result and full region coordinates.
+
+    :param document: The service's generated OpenAPI document.
+    :type document: dict[str, JsonValue]
+    """
+    components: Document = _mapping(document[OpenApiKey.components])
+    schemas: Document = _mapping(components[SCHEMAS])
+    form: Document = _mapping(schemas[FORM_SCHEMA])
+    result: Document = _mapping(schemas[RESULT_SCHEMA])
+    region: Document = _mapping(schemas[REGION_SCHEMA])
+    assert set(_mapping(form[SCHEMA_PROPERTIES])) == FORM_PROPERTIES
+    assert set(_mapping(result[SCHEMA_PROPERTIES])) == RESULT_PROPERTIES
+    assert set(_mapping(region[SCHEMA_PROPERTIES])) == REGION_PROPERTIES
+
+
+def test_stored_body_ignores_unrecognized_fields() -> None:
+    """Read old segment results without exposing former fields again."""
+    body = segment_body()
+    saved: Document = {**body.model_dump(), "obsolete_field": True}
+    assert type(body).model_validate(saved).model_dump() == body.model_dump()
+
+
+def test_result_omits_an_absent_exclusion_mask() -> None:
+    """Mask-only results keep their previous stored and wire fields."""
+    assert set(segment_body().model_dump()) == RESULT_PROPERTIES.difference(
+        {"exclusion_mask"}
+    )
 
 
 def test_no_route_publishes_its_sphinx_docstring(document: Document) -> None:

@@ -15,6 +15,17 @@ class JobPolicy:
     retention_seconds: int
     max_queue_depth: int
     backend: JobBackend = JobBackend.REDIS
+    lease_seconds: float = 30.0
+    max_attempts: int = 3
+
+    @property
+    def renew_every(self) -> float:
+        """Leave time for another renewal before the lease expires.
+
+        :returns: Seconds between renewal requests.
+        :rtype: float
+        """
+        return self.lease_seconds / 3
 
 
 @final

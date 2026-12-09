@@ -123,6 +123,21 @@ def is_reliable(confidence: float, threshold: float) -> bool:
     return confidence >= threshold
 
 
+def subtract_mask(mask: MaskArray, exclusion: MaskArray) -> MaskArray:
+    """Clear excluded pixels in a mask without changing either input.
+
+    :param mask: Mask to edit.
+    :type mask: app.domain.MaskArray
+    :param exclusion: Exclusion mask on the same pixel grid.
+    :type exclusion: app.domain.MaskArray
+    :returns: The positive mask with excluded foreground cleared.
+    :rtype: app.domain.MaskArray
+    """
+    remaining: MaskArray = mask.copy()
+    remaining[binarize(exclusion)] = MaskValues.background
+    return remaining
+
+
 def binarize(mask: MaskArray) -> NDArray[bool_]:
     """Return the boolean foreground of a mask that survived encoding.
 
@@ -141,5 +156,6 @@ __all__: list[str] = [
     "clamp_percentage",
     "crop_to_bbox",
     "is_reliable",
+    "subtract_mask",
     "union_masks",
 ]

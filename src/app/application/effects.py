@@ -1,7 +1,8 @@
 """Effect vocabulary for this application."""
 
+from abc import abstractmethod
 from collections.abc import Callable
-from typing import Never
+from typing import Never, Protocol
 
 from stateless.effect import Catch, Effect, Success, Try, catch
 from stateless.need import Need, need
@@ -63,29 +64,38 @@ type Refine = Callable[
 """Refinement with its device failure moved into the error channel."""
 
 
-type WiredSegment = Callable[
-    [
-        SourceImage,
-        Prompt,
-        PersonPayload | None,
-        SegmentOptions,
-        ProgressReporter | None,
-    ],
-    Effect[Never, SegmentFailure, SegmentedImage],
-]
-"""The segmentation use case once every capability has been supplied."""
+class WiredSegment(Protocol):
+    """The segmentation use case with its capabilities supplied."""
 
-type CaughtSegment = Callable[
-    [
-        SourceImage,
-        Prompt,
-        PersonPayload | None,
-        SegmentOptions,
-        ProgressReporter | None,
-    ],
-    Success[SegmentedImage | SegmentFailure],
-]
-"""The same, with the error channel turned into a returned value."""
+    @abstractmethod
+    def __call__(
+        self,
+        image: SourceImage,
+        prompt: Prompt,
+        person: PersonPayload | None,
+        options: SegmentOptions,
+        report: ProgressReporter | None,
+        *,
+        negative_prompt: Prompt | None = None,
+    ) -> Effect[Never, SegmentFailure, SegmentedImage]:
+        """Segment an image, reporting failures through the effect."""
+
+
+class CaughtSegment(Protocol):
+    """The wired use case with failures returned as ordinary values."""
+
+    @abstractmethod
+    def __call__(
+        self,
+        image: SourceImage,
+        prompt: Prompt,
+        person: PersonPayload | None,
+        options: SegmentOptions,
+        report: ProgressReporter | None,
+        *,
+        negative_prompt: Prompt | None = None,
+    ) -> Success[SegmentedImage | SegmentFailure]:
+        """Segment an image while preserving its typed failure values."""
 
 
 def catch_segment_failures(wired: WiredSegment) -> CaughtSegment:

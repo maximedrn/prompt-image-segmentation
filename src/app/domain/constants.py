@@ -50,7 +50,7 @@ class PercentageBounds:
 @final
 @dataclass(frozen=True, slots=True)
 class DomainText:
-    """What the domain says when it refuses.
+    """Prompt syntax and messages for domain failures.
 
     Here rather than inline for the same reason as everywhere else:
     a message a caller can read is part of the contract, and the
@@ -59,6 +59,7 @@ class DomainText:
 
     #: A caller error: the prompt arrived empty.
     empty_prompt: ClassVar[str] = "Prompt must not be empty."
+    category_separator: ClassVar[str] = "."
     #: A defect: the use case filters before it merges, so an empty set
     #: means the caller of this rule skipped that step.
     empty_union: ClassVar[str] = "Cannot union an empty set of masks."
