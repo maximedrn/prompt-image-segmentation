@@ -155,6 +155,8 @@ WORKDIR /app
 # which is the acceptance criterion for shipping no interpreted source.
 COPY --from=build --chown=segmentation:segmentation \
     /build/compiled/ /app/
+COPY --chown=segmentation:segmentation \
+    config/config.huggingface.yaml /app/config/config.huggingface.yaml
 
 USER segmentation
 

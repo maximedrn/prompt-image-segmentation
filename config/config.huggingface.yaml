@@ -1,0 +1,45 @@
+# Public Hugging Face Docker Space with the Gradio UI and an in-memory queue.
+# For a protected API, select basic authentication and provide credentials
+# through the Space secrets or Infisical.
+
+security:
+  auth: none
+
+ui:
+  enabled: true
+  path: /
+
+models:
+  segmenter: sam_dino
+  detector_compilation: eager
+  refiner_compilation: eager
+  detection_score_threshold: 0.3
+  text_score_threshold: 0.25
+  face_score_threshold: 0.8
+  reliability_threshold: 0.4
+  minimum_confidence: 0
+
+mask:
+  padding_percentage: 10
+  dilation_percentage: 0
+
+queue:
+  backend: memory
+  retention_seconds: 3600
+  max_depth: 100
+
+callbacks:
+  timeout_seconds: 10
+  max_attempts: 3
+  initial_backoff_seconds: 1
+  allow_insecure: false
+  allow_private_hosts: false
+
+limits:
+  max_upload_bytes: 20971520
+  max_image_pixels: 40000000
+
+rate_limit:
+  requests: 60
+  window_seconds: 60
+  max_tracked_clients: 10000

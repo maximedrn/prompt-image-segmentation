@@ -53,6 +53,10 @@ class BootstrapText:
     INVALID_ORIGIN: ClassVar[str] = "Infisical must use an HTTPS origin"
     DUPLICATE_SECRET: ClassVar[str] = "Infisical returned a duplicate setting"
     INVALID_YAML: ClassVar[str] = "Invalid segmentation YAML configuration"
+    MISSING_CONFIG: ClassVar[str] = (
+        "Segmentation YAML configuration file not found. "
+        "Set SEGMENTATION_CONFIG or SEGMENTATION_CONFIG_YAML."
+    )
     INVALID_SETTING: ClassVar[str] = (
         "YAML must contain supported public settings"
     )

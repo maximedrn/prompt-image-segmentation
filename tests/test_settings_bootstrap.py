@@ -10,9 +10,9 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from requests import PreparedRequest, Response
 
-from app.application.policies import CompilationMode
+from app.application.policies import CompilationMode, JobBackend
 from app.settings import Settings
-from app.settings.constants import Defaults, EnvVar
+from app.settings.constants import AuthMode, Defaults, EnvVar
 from app.settings.loader import load_settings
 from app.settings.source_constants import (
     DEFAULT_CONFIG,
@@ -73,6 +73,7 @@ def test_local_uses_yaml_and_dotenv(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(BootstrapKey.MODE, raising=False)
     monkeypatch.delenv(BootstrapKey.CONFIG_FILE, raising=False)
+    monkeypatch.delenv(BootstrapKey.CONFIG_YAML, raising=False)
     monkeypatch.setenv(EnvVar.JOB_MAX_QUEUE_DEPTH, "2")
     monkeypatch.setenv(EnvVar.DILATION_PERCENTAGE, "17")
     monkeypatch.delenv(EnvVar.SEGMENTATION_USERNAME, raising=False)
@@ -94,12 +95,61 @@ def test_local_uses_yaml_and_dotenv(
     assert settings.segmentation_password == _PASSWORD
 
 
+def test_local_accepts_inline_yaml_without_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the public YAML supplied through the startup environment."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(BootstrapKey.MODE, "local")
+    monkeypatch.setenv(BootstrapKey.CONFIG_FILE, str(tmp_path / "absent.yaml"))
+    monkeypatch.setenv(BootstrapKey.CONFIG_YAML, _YAML)
+    monkeypatch.setenv(EnvVar.SEGMENTATION_USERNAME, _USERNAME)
+    monkeypatch.setenv(EnvVar.SEGMENTATION_PASSWORD, _PASSWORD)
+    settings = load_settings()
+    assert settings.job_max_queue_depth == _QUEUE_DEPTH
+    assert settings.detector_compilation is CompilationMode.AUTO
+    assert settings.segmentation_password == _PASSWORD
+
+
+def test_missing_yaml_explains_how_to_select_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explain how to supply a configuration when the file is absent."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(BootstrapKey.MODE, "local")
+    monkeypatch.delenv(BootstrapKey.CONFIG_FILE, raising=False)
+    monkeypatch.delenv(BootstrapKey.CONFIG_YAML, raising=False)
+    with pytest.raises(RuntimeError, match=BootstrapText.MISSING_CONFIG):
+        load_settings()
+
+
+def test_space_configuration_can_start_without_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validate the bundled public demo with no local configuration file."""
+    config_path = (
+        Path(__file__).resolve().parents[1] / "config/config.huggingface.yaml"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(BootstrapKey.MODE, "local")
+    monkeypatch.setenv(BootstrapKey.CONFIG_FILE, str(config_path))
+    monkeypatch.delenv(BootstrapKey.CONFIG_YAML, raising=False)
+    monkeypatch.delenv(EnvVar.SEGMENTATION_USERNAME, raising=False)
+    monkeypatch.delenv(EnvVar.SEGMENTATION_PASSWORD, raising=False)
+    settings = load_settings()
+    assert settings.auth_mode is AuthMode.NONE
+    assert settings.enable_ui
+    assert settings.job_backend is JobBackend.MEMORY
+    assert settings.detector_compilation is CompilationMode.EAGER
+
+
 def test_vault_loads_one_scope_and_uses_its_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Load one snapshot with its exact scope and optional settings text."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(BootstrapKey.MODE, "infisical")
+    monkeypatch.setenv(BootstrapKey.CONFIG_YAML, "invalid local settings")
     for name, value in {
         BootstrapKey.SITE_URL: "https://vault.example.test",
         BootstrapKey.PROJECT_ID: "fixture-project",
@@ -178,6 +228,7 @@ def test_yaml_rejects_private_or_flat_settings(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(BootstrapKey.MODE, "local")
     monkeypatch.delenv(BootstrapKey.CONFIG_FILE, raising=False)
+    monkeypatch.delenv(BootstrapKey.CONFIG_YAML, raising=False)
     config_path: Path = tmp_path / DEFAULT_CONFIG
     config_path.parent.mkdir()
     config_path.write_text(document, encoding="utf-8")
@@ -186,7 +237,10 @@ def test_yaml_rejects_private_or_flat_settings(
 
 
 __all__: list[str] = [
+    "test_local_accepts_inline_yaml_without_file",
     "test_local_uses_yaml_and_dotenv",
+    "test_missing_yaml_explains_how_to_select_configuration",
+    "test_space_configuration_can_start_without_credentials",
     "test_vault_failure_keeps_local_credentials_out",
     "test_vault_loads_one_scope_and_uses_its_yaml",
     "test_yaml_rejects_private_or_flat_settings",

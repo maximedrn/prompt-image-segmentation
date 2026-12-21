@@ -26,6 +26,9 @@ class StartupInputs(BaseSettings):
     config_path: Path | None = Field(
         default=None, alias=BootstrapKey.CONFIG_FILE
     )
+    config_yaml: str | None = Field(
+        default=None, alias=BootstrapKey.CONFIG_YAML
+    )
 
 
 class LocalCredentials(BaseSettings):

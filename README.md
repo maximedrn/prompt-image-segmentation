@@ -63,6 +63,13 @@ inference for the affected model.
 
 ### Hugging Face Space
 
+| Variable              | Value                                  |
+| ----------------------| -------------------------------------- |
+| `SECRETS_MODE`        | `local`                                |
+| `SEGMENTATION_CONFIG` | `/app/config/config.huggingface.yaml`  |
+| `ENABLE_UI`           | `true`                                 |
+| `TORCH_INDEX_URL`     | `https://download.pytorch.org/whl/cpu` |
+
 ### Development
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) first.

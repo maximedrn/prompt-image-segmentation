@@ -29,11 +29,14 @@ _YAML_OBJECT: Final[TypeAdapter[dict[str, object]]] = TypeAdapter(
 )
 
 
-def _read_local_yaml(config_path: Path | None) -> str:
-    path: Path = (
-        config_path if config_path is not None else Path(DEFAULT_CONFIG)
-    )
-    return path.read_text(encoding=SettingsFile.encoding)
+def _read_local_yaml(inputs: StartupInputs) -> str:
+    if inputs.config_yaml is not None:
+        return inputs.config_yaml
+    path: Path = inputs.config_path or Path(DEFAULT_CONFIG)
+    try:
+        return path.read_text(encoding=SettingsFile.encoding)
+    except FileNotFoundError:
+        raise RuntimeError(BootstrapText.MISSING_CONFIG) from None
 
 
 def _public_settings(document: str) -> dict[str, object]:
@@ -55,14 +58,12 @@ def _public_settings(document: str) -> dict[str, object]:
 def _resolve_settings() -> Settings:
     inputs: StartupInputs = StartupInputs()
     if inputs.mode is SecretsMode.LOCAL:
-        values: dict[str, object] = _public_settings(
-            _read_local_yaml(inputs.config_path)
-        )
+        values: dict[str, object] = _public_settings(_read_local_yaml(inputs))
         values.update(LocalCredentials().model_dump(by_alias=True))
         return Settings.model_validate(values)
     snapshot: dict[str, str] = read_infisical()
     if (document := snapshot.pop(BootstrapKey.CONFIG_YAML, None)) is None:
-        document = _read_local_yaml(inputs.config_path)
+        document = _read_local_yaml(inputs)
     values = _public_settings(document)
     for key in MANAGED_CREDENTIALS:
         values[key] = snapshot.get(key, Infisical.MISSING_CREDENTIAL)
