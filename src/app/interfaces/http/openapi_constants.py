@@ -136,7 +136,8 @@ class RouteDocs:
     readiness: ClassVar[RouteDoc] = RouteDoc(
         summary="Readiness probe",
         description=(
-            "`503` until every model is resident. Segmentation is "
+            "`503` until the segmentation models and face detector are "
+            "ready. Face classifiers load on first use. Segmentation is "
             "refused until this answers `200`."
         ),
     )

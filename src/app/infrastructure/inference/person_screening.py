@@ -20,6 +20,7 @@ of them. That band never certifies adulthood, which is stricter than the
 numeric comparison it replaced.
 """
 
+from dataclasses import dataclass
 from typing import final
 
 from cv2 import COLOR_RGB2BGR, FaceDetectorYN, cvtColor
@@ -63,6 +64,17 @@ from app.infrastructure.inference.types import TensorFormat
 
 type Preprocessor = ViTImageProcessor | SiglipImageProcessor
 type Classifier = ViTForImageClassification | SiglipForImageClassification
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class _Classifiers:
+    """The two device-resident classifiers and matching processors."""
+
+    age_processor: ViTImageProcessor
+    age_model: ViTForImageClassification
+    gender_processor: SiglipImageProcessor
+    gender_model: SiglipForImageClassification
 
 
 def _winning_label(
@@ -122,32 +134,17 @@ class YuNetFaceAnalyser:
         self,
         *,
         detector: FaceDetectorYN,
-        age_processor: ViTImageProcessor,
-        age_model: ViTForImageClassification,
-        gender_processor: SiglipImageProcessor,
-        gender_model: SiglipForImageClassification,
         policy: FacePolicy,
     ) -> None:
-        """Bind already-constructed components.
+        """Bind the host detector and defer classifier loading.
 
         :param detector: Configured YuNet detector.
         :type detector: cv2.FaceDetectorYN
-        :param age_processor: Preprocessor of the age estimator.
-        :type age_processor: transformers.ViTImageProcessor
-        :param age_model: The age estimator.
-        :type age_model: transformers.ViTForImageClassification
-        :param gender_processor: Preprocessor of the gender estimator.
-        :type gender_processor: transformers.SiglipImageProcessor
-        :param gender_model: The gender estimator.
-        :type gender_model: transformers.SiglipForImageClassification
         :param policy: Detection tuning.
         :type policy: app.application.policies.FacePolicy
         """
         self._detector: FaceDetectorYN = detector
-        self._age_processor: ViTImageProcessor = age_processor
-        self._age_model: ViTForImageClassification = age_model
-        self._gender_processor: SiglipImageProcessor = gender_processor
-        self._gender_model: SiglipForImageClassification = gender_model
+        self._classifiers: _Classifiers | None = None
         self._policy: FacePolicy = policy
 
     def _crops(self, image: SourceImage) -> list[NDArray[uint8]]:
@@ -195,11 +192,17 @@ class YuNetFaceAnalyser:
             genders: list[Gender] = []
             bands: list[AgeBand] = []
             for crop in self._crops(image):
+                if self._classifiers is None:
+                    self._classifiers = _load_classifiers()
                 age_label: str = _winning_label(
-                    self._age_processor, self._age_model, crop
+                    self._classifiers.age_processor,
+                    self._classifiers.age_model,
+                    crop,
                 )
                 gender_label: str = _winning_label(
-                    self._gender_processor, self._gender_model, crop
+                    self._classifiers.gender_processor,
+                    self._classifiers.gender_model,
+                    crop,
                 )
                 bands.append(Labels.age_bands.get(age_label, AgeBand.TEEN))
                 genders.append(
@@ -216,13 +219,13 @@ class YuNetFaceAnalyser:
 
 
 def load_face_analyser(policy: FacePolicy) -> YuNetFaceAnalyser:
-    """Build the face analyser, downloading its weights if needed.
+    """Build the host detector, with classifiers loaded on the first face.
 
     :param policy: Detection tuning.
     :type policy: app.application.policies.FacePolicy
     :returns: A ready analyser.
     :rtype: YuNetFaceAnalyser
-    :raises app.domain.errors.ModelUnavailable: If any artefact cannot
+    :raises app.domain.errors.ModelUnavailable: If the detector cannot
         be fetched or built.
     """
     weights: str = fetching(
@@ -247,6 +250,11 @@ def load_face_analyser(policy: FacePolicy) -> YuNetFaceAnalyser:
             model=Checkpoints.face_detector.repository, detail=str(error)
         ) from error
 
+    return YuNetFaceAnalyser(detector=detector, policy=policy)
+
+
+def _load_classifiers() -> _Classifiers:
+    """Load both classifiers under the device lock on first use."""
     age_processor: ViTImageProcessor = fetching(
         Checkpoints.age_estimator.repository,
         lambda: ViTImageProcessor.from_pretrained(
@@ -277,13 +285,11 @@ def load_face_analyser(policy: FacePolicy) -> YuNetFaceAnalyser:
             dtype=get_model_dtype(),
         ),
     )
-    return YuNetFaceAnalyser(
-        detector=detector,
+    return _Classifiers(
         age_processor=age_processor,
         age_model=place(age_model),
         gender_processor=gender_processor,
         gender_model=place(gender_model),
-        policy=policy,
     )
 
 

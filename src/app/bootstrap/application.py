@@ -98,9 +98,8 @@ def build(settings: Settings) -> Application:
         detector=detector, refiner=refiner, dilator=dilator, policy=policy
     )
 
-    # No longer optional: the three artefacts total under 400 MB and
-    # ride the same hub cache as the rest, so there is nothing left to
-    # make optional.
+    # Keep the host face detector ready. Its GPU classifiers are loaded
+    # only when a request actually has a face to classify.
     analyser: FaceAnalyser = load_face_analyser(settings.face_policy())
 
     return Application(

@@ -63,7 +63,7 @@ def liveness() -> HealthSchema:
     description=RouteDocs.readiness.description,
 )
 async def readiness(request: Request) -> HealthSchema | JSONResponse:
-    """Report that the models are resident and the queue is reachable.
+    """Report that the segmentation models and queue are ready.
 
     Both are asked on every probe rather than once at startup, so a
     dependency that comes back is reflected without a restart, and a

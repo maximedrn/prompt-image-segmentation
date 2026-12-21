@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from app.application.capabilities import JobStore
 from app.application.use_cases.process_job import consume
 from app.bootstrap import Application, build
+from app.infrastructure.inference.execution import maintain_idle_device_cache
 from app.interfaces.http.failure_constants import LogMessage
 from app.interfaces.http.job_segmenter import build_job_segmenter
 from app.settings import Settings
@@ -50,6 +51,7 @@ async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
     # One consumer per process, which is what the device lock already
     # implies: a second would only queue behind the first.
     async with create_task_group() as workers:
+        workers.start_soon(maintain_idle_device_cache)
         workers.start_soon(
             consume,
             store,

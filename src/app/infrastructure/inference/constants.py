@@ -195,6 +195,9 @@ class CudaAllocator:
 
     variable: ClassVar[str] = "PYTORCH_CUDA_ALLOC_CONF"
     expandable_segments: ClassVar[str] = "expandable_segments:True"
+    idle_seconds: ClassVar[float] = 30.0
+    check_seconds: ClassVar[float] = 5.0
+    release_failed: ClassVar[str] = "Unable to release idle device cache: %s"
 
 
 __all__: list[str] = [

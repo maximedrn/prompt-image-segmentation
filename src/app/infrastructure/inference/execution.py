@@ -2,15 +2,19 @@
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
+from logging import Logger, getLogger
 from threading import Lock
-from typing import Final
+from time import monotonic
+from typing import Final, final
 
+from anyio import sleep, to_thread
 from torch import OutOfMemoryError, inference_mode
 from torch.cuda import empty_cache, is_available as cuda_is_available
 from transformers import PreTrainedModel
 
 from app.domain import DeviceExhausted, ModelUnavailable
-from app.infrastructure.inference.constants import InferenceText
+from app.infrastructure.inference.constants import CudaAllocator, InferenceText
 from app.infrastructure.inference.device import autocast_context, get_device
 
 
@@ -56,9 +60,18 @@ def place[ModelT: PreTrainedModel](model: ModelT) -> ModelT:
     return placed
 
 
-# Deliberate: one process-wide lock. The GPU serialises the work anyway, so
-# a per-device semaphore only becomes worthwhile with a second device.
-_DEVICE_LOCK: Final[Lock] = Lock()
+@final
+@dataclass(slots=True)
+class _DeviceActivity:
+    """One device lock and the end time of its most recent operation."""
+
+    lock: Lock = field(default_factory=Lock)
+    last_used: float | None = None
+
+
+# The process-wide lock also protects idle cache release from active work.
+_ACTIVITY: Final[_DeviceActivity] = _DeviceActivity()
+_logger: Logger = getLogger(__name__)
 
 
 @contextmanager
@@ -73,7 +86,7 @@ def exclusive_device(operation: str) -> Generator[None]:
         out of memory. The allocator cache is released first, otherwise
         it stays fragmented and every later request fails too.
     """
-    with _DEVICE_LOCK, inference_mode(), autocast_context():
+    with _ACTIVITY.lock, inference_mode(), autocast_context():
         try:
             yield
         except OutOfMemoryError as error:
@@ -84,6 +97,54 @@ def exclusive_device(operation: str) -> Generator[None]:
                     operation=operation, error=error
                 )
             ) from error
+        finally:
+            _ACTIVITY.last_used = monotonic()
 
 
-__all__: list[str] = ["exclusive_device", "fetching", "place"]
+def release_idle_device_cache() -> bool:
+    """Release unused CUDA or ROCm allocations after the device is idle.
+
+    :returns: Whether the allocator cache was released.
+    :rtype: bool
+    """
+    if not _ACTIVITY.lock.acquire(blocking=False):
+        return False
+    try:
+        return _release_cache_if_due()
+    finally:
+        _ACTIVITY.lock.release()
+
+
+def _release_cache_if_due() -> bool:
+    """Check the idle deadline and release the cache with the lock held."""
+    if (
+        _ACTIVITY.last_used is None
+        or monotonic() - _ACTIVITY.last_used < CudaAllocator.idle_seconds
+        or not cuda_is_available()
+    ):
+        return False
+    try:
+        empty_cache()
+    except RuntimeError as error:
+        _logger.warning(CudaAllocator.release_failed, error)
+        return False
+    _ACTIVITY.last_used = None
+    return True
+
+
+async def maintain_idle_device_cache() -> None:
+    """Check for idle device memory until the service shuts down."""
+    if not cuda_is_available():
+        return
+    while True:  # pylint: disable=while-used
+        await sleep(CudaAllocator.check_seconds)
+        await to_thread.run_sync(release_idle_device_cache)
+
+
+__all__: list[str] = [
+    "exclusive_device",
+    "fetching",
+    "maintain_idle_device_cache",
+    "place",
+    "release_idle_device_cache",
+]

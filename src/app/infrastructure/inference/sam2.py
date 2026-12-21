@@ -13,7 +13,12 @@ from typing import final
 
 from numpy import any as array_any, bool_, uint8
 from numpy.typing import NDArray
-from torch import Tensor, device as TorchDevice, dtype as TorchDtype
+from torch import (
+    Tensor,
+    device as TorchDevice,
+    dtype as TorchDtype,
+    inference_mode,
+)
 from transformers import BatchFeature, Sam2Model, Sam2Processor
 from transformers.models.sam2.modeling_sam2 import (
     Sam2ImageSegmentationOutput,
@@ -74,9 +79,31 @@ class Sam2MaskRefiner:
         :raises app.domain.errors.ModelUnavailable: If the checkpoint
             answers without masks, which makes its output meaningless.
         """
-        # One critical section for the whole device pass, post-processing
-        # included: it runs torch ops on device tensors too, and letting
-        # it overlap another thread's forward aborts the process on MPS.
+        predicted, original_sizes, scores = self._predict(image, boxes)
+        # Resize the compact masks on the host. A full-size floating
+        # tensor for every box would otherwise consume accelerator memory.
+        restore: Callable[[Tensor, Tensor], list[Tensor]] = (
+            self._processor.post_process_masks
+        )
+        with inference_mode():
+            restored: list[Tensor] = restore(predicted, original_sizes)
+            stacked: NDArray[bool_] = (
+                restored[RefinerDefaults.first_image]
+                .numpy()
+                .astype(bool, copy=False)
+            )
+        # (num_boxes, num_masks, H, W): only the candidate mask axis
+        # collapses. Merging boxes is the caller's decision.
+        merged: NDArray[bool_] = array_any(stacked, axis=1)
+        masks: tuple[MaskArray, ...] = tuple(
+            (mask * MaskValues.foreground).astype(uint8) for mask in merged
+        )
+        return masks, scores
+
+    def _predict(
+        self, image: SourceImage, boxes: tuple[PixelBox, ...]
+    ) -> tuple[Tensor, Tensor, tuple[float, ...]]:
+        """Return the compact logits, source sizes and scores on the host."""
         with exclusive_device(RefinerDefaults.operation):
             # transformers declares the processor's extra arguments
             # through **kwargs upstream, so pyright cannot see them.
@@ -111,30 +138,11 @@ class Sam2MaskRefiner:
                     model=Checkpoints.sam.repository,
                     detail=InferenceText.missing_mask,
                 )
-            # Carries no annotations upstream.
-            restore: Callable[[Tensor, Tensor], list[Tensor]] = (
-                self._processor.post_process_masks
-            )
-            restored: list[Tensor] = restore(
-                predicted, inputs[TensorKey.original_sizes]
-            )
-            stacked: NDArray[bool_] = (
-                restored[RefinerDefaults.first_image]
-                .cpu()
-                .numpy()
-                .astype(bool)
-            )
+            original_sizes: Tensor = inputs[TensorKey.original_sizes]
             scores: tuple[float, ...] = tuple(
                 quality.float().flatten().tolist()
             )
-        # (num_boxes, num_masks, H, W): SAM proposes several masks per
-        # box, so only that axis collapses. Merging the box axis too is
-        # the caller's decision, and it would not be reversible here.
-        merged: NDArray[bool_] = array_any(stacked, axis=1)
-        masks: tuple[MaskArray, ...] = tuple(
-            (mask * MaskValues.foreground).astype(uint8) for mask in merged
-        )
-        return masks, scores
+            return predicted.cpu(), original_sizes.cpu(), scores
 
 
 def load_refiner() -> Sam2MaskRefiner:

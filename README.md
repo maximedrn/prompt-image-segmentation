@@ -76,7 +76,7 @@ Liveness. Answers as soon as the process is up, before the models finish loading
 
 ### `GET /readyz`
 
-Readiness. `503` until every model is resident, so a container runtime can tell a cold start from a wedged process.
+Readiness. `503` until the segmentation models are resident. The face classifiers load when a detected face requires analysis.
 
 ```json
 {
