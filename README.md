@@ -44,24 +44,7 @@ docker compose --profile [cuda|rocm|cpu] up --build -d
 # Documentation: http://localhost:7860/docs
 ```
 
-Each Docker profile installs PyTorch from its own wheel index. The
-accelerator layer is reused across application-only builds and pulls.
-Grounding DINO runs at 640 pixels on the short edge, capped at 1066 on
-the long edge, for large objects. SAM and the returned masks use the
-source image coordinates.
-
-Set credentials in `.env` and public runtime settings in
-`config/config.yaml`. The Gradio interface also requires
-`ui.enabled: true` in the YAML and the Docker build argument
-`ENABLE_UI=true`.
-
 ### Hugging Face Space
-
-The service can load its settings from `SEGMENTATION_CONFIG_YAML` in
-Infisical's `/services/segmentation` scope. Select `SECRETS_MODE=infisical`
-and supply the machine identity listed in `.env.template`. For a public
-demo, set `security.auth: none`, `queue.backend: memory` and
-`ui.enabled: true` in the managed YAML, and build with `ENABLE_UI=true`.
 
 ### Development
 

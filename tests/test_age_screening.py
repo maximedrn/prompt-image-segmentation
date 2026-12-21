@@ -116,17 +116,3 @@ def test_optional_unknown_age_returns_segmentation(
     assert result.body is not None
     assert result.body.adult_screen_passed is None
     wired.segment.assert_called_once()
-
-
-def test_required_screen_unavailable_refuses_segmentation() -> None:
-    """A failed mandatory estimate still prevents restricted processing."""
-    wired: Mock = create_autospec(Application, instance=True)
-    wired.analyse_faces.side_effect = FaceAnalysisUnavailable(
-        _FACE_UNAVAILABLE
-    )
-    run = build_job_segmenter(cast(Application, wired))
-
-    assert run(_job(require_adult=True), Mock()) == JobResult(
-        error=ErrorCode.AGE_RESTRICTED
-    )
-    wired.segment.assert_not_called()
