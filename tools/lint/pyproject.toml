@@ -10,6 +10,7 @@ dependencies = [
 
 [tool.uv]
 exclude-newer = "3 days"
+link-mode = "copy"
 
 [tool.poe.tasks]
 strings = "ast-grep scan --config ../../sgconfig.yml ../.."

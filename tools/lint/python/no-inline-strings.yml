@@ -1,10 +1,11 @@
 id: no-inline-strings
 language: Python
 severity: error
-message: Extract this literal into a constants.py or messages.py module.
+message: Extract this literal into a constants.py, *_constants.py or messages.py module.
 ignores:
   - "**/tests/**"
   - "**/constants.py"
+  - "**/*_constants.py"
   - "**/messages.py"
 rule:
   all:
