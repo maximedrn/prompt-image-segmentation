@@ -113,19 +113,19 @@ Readiness. `503` until the segmentation models are resident. The face classifier
 
 #### Request
 
-| field                 | type   | required | notes                                                        |
-| --------------------- | ------ | -------- |------------------------------------------------------------- |
-| `image`               | file   | yes      | Any format Pillow can open, up to `MAX_UPLOAD_BYTES`.        |
-| `prompt`              | string | yes      | `"cat.dog"` or `"cat. dog."` - separators tolerated.         |
-| `negative_prompt`     | string | no       | `"grass.wood"` or `"grass. wood."`.                          |
-| `person_mode`         | bool   | no       | Default `false`.                                             |
-| `require_adult`       | bool   | no       | Default `false`. Refuses when adulthood cannot be confirmed.   |
-| `segmenter`           | string | no       | Backend name. See `GET /segmenters`.                         |
-| `minimum_confidence`  | float  | no       | Drop detections below this. Defaults to `MINIMUM_CONFIDENCE`.|
-| `split_masks`         | bool   | no       | One mask per detection instead of one union. Default `false`.|
-| `crop`                | bool   | no       | Crop to the subject. Default `true`.                         |
-| `dilation_percentage` | float  | no       | Grow the mask. Defaults to `DILATION_PERCENTAGE`.            |
-| `padding_percentage`  | float  | no       | Crop margin. Defaults to `MASK_PADDING_PERCENTAGE`.          |
+| field                 | type   | required | notes                                                                            |
+| --------------------- | ------ | -------- |--------------------------------------------------------------------------------- |
+| `image`               | file   | yes      | Any format Pillow can open, up to `MAX_UPLOAD_BYTES`.                            |
+| `prompt`              | string | yes      | `"cat.dog"` or `"cat. dog."` - separators tolerated.                             |
+| `negative_prompt`     | string | no       | Subtract these categories before dilation, e.g. `"grass.wood"`.                  |
+| `person_mode`         | bool   | no       | Default `false`.                                                                 |
+| `require_adult`       | bool   | no       | Default `false`. Refuses when adulthood cannot be confirmed.                     |
+| `segmenter`           | string | no       | Backend name. See `GET /segmenters`.                                             |
+| `minimum_confidence`  | float  | no       | Drop detections below this. Defaults to `MINIMUM_CONFIDENCE`.                    |
+| `split_masks`         | bool   | no       | One mask per detection instead of one union. Default `false`.                    |
+| `crop`                | bool   | no       | Crop to the subject. Default `true`.                                             |
+| `dilation_percentage` | float  | no       | Grow the remaining mask before cropping. The margin can overlap excluded pixels. |
+| `padding_percentage`  | float  | no       | Crop margin. Defaults to `MASK_PADDING_PERCENTAGE`.                              |
 
 #### Response
 

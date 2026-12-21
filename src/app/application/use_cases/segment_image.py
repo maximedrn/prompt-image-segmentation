@@ -107,19 +107,16 @@ def _region(
     :returns: The region, cropped and dilated as requested.
     :rtype: app.domain.SegmentRegion
     """
-    bbox: BBox = bbox_from_mask(mask, options.padding_percentage)
-    shaped: MaskArray = crop_to_bbox(mask, bbox) if options.crop else mask
-    dilated: MaskArray = dilator.dilate(shaped, options.dilation_percentage)
-    if exclusion is not None:
-        excluded: MaskArray = (
-            crop_to_bbox(exclusion, bbox) if options.crop else exclusion
-        )
-        dilated = subtract_mask(dilated, excluded)
-        if not options.crop:
-            bbox = bbox_from_mask(dilated, options.padding_percentage)
+    # Grow only surviving pixels. Cropping last keeps the kernel and the
+    # editable area independent of the requested output format.
+    editable: MaskArray = (
+        subtract_mask(mask, exclusion) if exclusion is not None else mask
+    )
+    dilated: MaskArray = dilator.dilate(editable, options.dilation_percentage)
+    bbox: BBox = bbox_from_mask(dilated, options.padding_percentage)
     return SegmentRegion(
         bbox=bbox,
-        mask=dilated,
+        mask=crop_to_bbox(dilated, bbox) if options.crop else dilated,
         image=crop_to_bbox(image.pixels, bbox) if options.crop else None,
         detection=detection,
     )

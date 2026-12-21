@@ -233,7 +233,7 @@ class FormDescription:
     image: ClassVar[str] = "Image to segment."
     prompt: ClassVar[str] = "Text prompt (comma or dot separated)."
     negative_prompt: ClassVar[str] = (
-        "Period-separated categories excluded from the segmentation mask."
+        "Period-separated categories subtracted before dilation."
     )
     person_mode: ClassVar[str] = "Enable face analysis."
     require_adult: ClassVar[str] = (
@@ -250,10 +250,11 @@ class FormDescription:
         " to the configured minimum."
     )
     dilation_percentage: ClassVar[str] = (
-        "Grow the returned mask by this share of its size."
+        "Expand the remaining mask by this percentage of the source width"
+        " and height in total. The margin can overlap excluded pixels."
     )
     padding_percentage: ClassVar[str] = (
-        "Margin around the crop. Ignored when crop is false."
+        "Margin around the final mask bounds before optional cropping."
     )
     split_masks: ClassVar[str] = (
         "Return one mask per detection instead of one union."

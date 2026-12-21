@@ -87,7 +87,7 @@ class MaskDilator(Protocol):
 
         :param mask: Mask to grow.
         :type mask: app.domain.MaskArray
-        :param percentage: Kernel radius as a share of width and height.
+        :param percentage: Total growth as a share of width and height.
         :type percentage: float
         :returns: The dilated mask, same shape as the input.
         :rtype: app.domain.MaskArray

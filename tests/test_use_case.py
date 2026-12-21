@@ -289,10 +289,10 @@ def _run(
 
 @pytest.mark.parametrize("split_masks", (False, True))
 @pytest.mark.parametrize("crop", (False, True))
-def test_exclusions_are_cleared_after_dilation(
+def test_exclusions_are_cleared_before_full_frame_dilation(
     split_masks: bool, crop: bool
 ) -> None:
-    """Keep positive scores while removing exclusions on every result grid."""
+    """Dilate the difference before cropping, preserving raw exclusions."""
     options = SegmentOptions(
         split_masks=split_masks,
         crop=crop,
@@ -303,8 +303,7 @@ def test_exclusions_are_cleared_after_dilation(
     baseline: SegmentedImage | SegmentFailure = _run(
         FakeDetector((BOX, OTHER_BOX)),
         BoxRefiner(),
-        options,
-        dilator=OpenCvMaskDilator(),
+        SegmentOptions(split_masks=split_masks, crop=False),
     )
     outcome: SegmentedImage | SegmentFailure = _run(
         detector,
@@ -329,18 +328,34 @@ def test_exclusions_are_cleared_after_dilation(
         ] = MaskValues.foreground
     assert np.array_equal(outcome.exclusion_mask, expected_exclusion)
     for actual, normal in zip(outcome.regions, baseline.regions, strict=True):
-        excluded: MaskArray = (
-            crop_to_bbox(expected_exclusion, normal.bbox)
-            if crop
-            else expected_exclusion
-        )
         expected: MaskArray = normal.mask.copy()
-        expected[excluded > MaskValues.background] = MaskValues.background
-        assert np.array_equal(actual.mask, expected)
-        assert np.any(normal.mask != actual.mask)
-        assert actual.bbox == (
-            normal.bbox if crop else bbox_from_mask(expected, 10.0)
+        expected[expected_exclusion > MaskValues.background] = (
+            MaskValues.background
         )
+        expanded: MaskArray = OpenCvMaskDilator().dilate(expected, 10.0)
+        assert np.any(expanded & expected_exclusion)
+        assert actual.bbox == bbox_from_mask(expanded, 10.0)
+        assert np.array_equal(
+            actual.mask,
+            crop_to_bbox(expanded, actual.bbox) if crop else expanded,
+        )
+
+
+@pytest.mark.parametrize("crop", (False, True))
+def test_tight_box_keeps_the_entire_expanded_mask(crop: bool) -> None:
+    """Do not clip growth to the old box or omit its last row and column."""
+    outcome = _run(
+        FakeDetector((BOX,)),
+        BoxRefiner(),
+        SegmentOptions(crop=crop, dilation_percentage=10.0),
+        dilator=OpenCvMaskDilator(),
+    )
+    assert isinstance(outcome, SegmentedImage)
+    region = outcome.regions[0]
+    assert (region.bbox.x, region.bbox.y) == (5, 5)
+    assert (region.bbox.width, region.bbox.height) == (50, 50)
+    assert np.count_nonzero(region.mask) == 50 * 50
+    assert region.mask.shape == ((50, 50) if crop else (100, 100))
 
 
 @pytest.mark.parametrize("excluded", ((), (EXCLUSION_BOX,)))
@@ -364,7 +379,9 @@ def test_excluding_all_positive_pixels_fails_as_no_detection() -> None:
     outcome: SegmentedImage | SegmentFailure = _run(
         CategoryDetector((BOX, OTHER_BOX)),
         BoxRefiner(),
+        SegmentOptions(dilation_percentage=10.0, crop=False),
         negative_prompt=Prompt.parse(NEGATIVE_PROMPT),
+        dilator=OpenCvMaskDilator(),
     )
     assert isinstance(outcome, NoDetection)
     assert outcome.prompt == PROMPT

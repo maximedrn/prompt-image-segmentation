@@ -37,9 +37,10 @@ def bbox_from_mask(mask: MaskArray, padding_percentage: float) -> BBox:
     pad_x: int = int(width * ratio)
     pad_y: int = int(height * ratio)
     x_min: int = max(0, int(amin(non_zero[1])) - pad_x)
-    x_max: int = min(width, int(amax(non_zero[1])) + pad_x)
+    # Array maxima are inclusive, while right and bottom are slice bounds.
+    x_max: int = min(width, int(amax(non_zero[1])) + 1 + pad_x)
     y_min: int = max(0, int(amin(non_zero[0])) - pad_y)
-    y_max: int = min(height, int(amax(non_zero[0])) + pad_y)
+    y_max: int = min(height, int(amax(non_zero[0])) + 1 + pad_y)
     return BBox(x=x_min, y=y_min, width=x_max - x_min, height=y_max - y_min)
 
 
