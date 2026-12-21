@@ -76,12 +76,14 @@ class JobStore(Protocol):
         """
 
     @abstractmethod
-    async def claim(self) -> JobClaim | None:
+    async def claim(self, *, timeout: float | None = None) -> JobClaim | None:
         """Acquire an attempt or resolve a job whose attempts are exhausted.
 
         A returned terminal job has just been committed by this caller
         and is eligible for a best-effort notification.
 
+        :param timeout: Optional caller deadline in seconds.
+        :type timeout: float | None
         :returns: The claimed job or ``None`` when the wait elapsed.
         :rtype: app.application.jobs.JobClaim | None
         """
@@ -148,7 +150,7 @@ type JobChangeWaiter = Callable[[], Awaitable[None]]
 
 @runtime_checkable
 class JobUpdates(Protocol):
-    """Optional notifications for changes to a stored job."""
+    """Notifications for changes to a stored job."""
 
     @abstractmethod
     def watch(
@@ -156,7 +158,7 @@ class JobUpdates(Protocol):
     ) -> AbstractAsyncContextManager[JobChangeWaiter]:
         """Subscribe before reading the current state of a job.
 
-        The waiter can also wake after a timeout to recover lost updates.
+        A disconnected subscription requests a new snapshot from the caller.
 
         :param identifier: Job to watch.
         :type identifier: str
@@ -175,8 +177,8 @@ class JobNotifier(Protocol):
     ) -> None:
         """Deliver one terminal state to the caller's address.
 
-        Best effort: polling and the socket remain, so a delivery that
-        never lands must not fail the job that produced it.
+        The stored result remains readable through the WebSocket and API
+        if a best-effort delivery fails.
 
         :param job: The finished job.
         :type job: app.domain.Job

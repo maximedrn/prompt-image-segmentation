@@ -15,12 +15,17 @@ once its window elapses - so a caller sees the same expiry behaviour
 whichever backend is serving.
 """
 
-from asyncio import Event, TimeoutError as AsyncTimeoutError, wait_for
+from asyncio import Event
+from asyncio import TimeoutError as AsyncTimeoutError
+from asyncio import wait_for
 from collections import deque
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from time import monotonic, time
 from typing import final
 
+from app.application.capabilities.jobs import JobChangeWaiter
 from app.application.jobs import (
     IdempotentRequest,
     JobClaim,
@@ -97,6 +102,30 @@ class InMemoryJobStore:
         # Lets ``claim`` sleep until there is work rather than poll for
         # it, which is what keeps an idle worker off the CPU.
         self._arrived: Event = Event()
+        self._watchers: dict[str, set[Event]] = {}
+
+    def _notify(self, identifier: str) -> None:
+        for watcher in self._watchers.get(identifier, ()):
+            watcher.set()
+
+    @asynccontextmanager
+    async def watch(self, identifier: str) -> AsyncGenerator[JobChangeWaiter]:
+        """Register a job watcher before the caller reads the stored state."""
+        changed: Event = Event()
+        watchers: set[Event] = self._watchers.setdefault(identifier, set())
+        watchers.add(changed)
+
+        async def receive() -> None:
+            """Wait until this process commits a transition for the job."""
+            await changed.wait()
+            changed.clear()
+
+        try:
+            yield receive
+        finally:
+            watchers.discard(changed)
+            if not watchers:
+                del self._watchers[identifier]
 
     def _purge(self) -> None:
         now: float = time()
@@ -109,6 +138,7 @@ class InMemoryJobStore:
             return
         for identifier in expired:
             del self._entries[identifier]
+            self._notify(identifier)
         self._queue = deque(
             identifier
             for identifier in self._queue
@@ -197,6 +227,7 @@ class InMemoryJobStore:
                 expires_at=self._expiry(),
             )
         self._arrived.set()
+        self._notify(job.identifier)
         return Admission.accepted(position)
 
     def _recover(self, now: float) -> _Entry | None:
@@ -227,6 +258,7 @@ class InMemoryJobStore:
             entry.leased_until = 0
             entry.payload = None
             entry.expires_at = self._expiry()
+            self._notify(entry.job.identifier)
         else:
             entry.attempt += 1
             entry.leased_until = now + self._policy.lease_seconds
@@ -235,25 +267,45 @@ class InMemoryJobStore:
             entry.job, payload, entry.attempt, self._policy.renew_every
         )
 
-    async def claim(self) -> JobClaim | None:
+    async def claim(
+        self, *, timeout: float | None = Claiming.timeout_seconds
+    ) -> JobClaim | None:
         """Take the next job, giving an expired attempt priority.
 
+        :param timeout: Optional caller deadline in seconds.
+        :type timeout: float | None
         :returns: The claimed job or ``None`` when the wait elapsed.
         :rtype: app.application.jobs.JobClaim | None
         """
-        deadline: float = monotonic() + Claiming.timeout_seconds
+        deadline: float | None = (
+            None if timeout is None else monotonic() + timeout
+        )
         while True:  # pylint: disable=while-used
             self._purge()
             now: float = monotonic()
             if (entry := self._recover(now) or self._take()) is not None:
-                return self._lease(entry, now)
+                claimed: JobClaim | None = self._lease(entry, now)
+                self._arrived.set()
+                if claimed is not None:
+                    return claimed
+                continue
             self._arrived.clear()
-            if (remaining := deadline - now) <= 0:
+            if deadline is not None and deadline <= now:
                 return None
+            due: float | None = min(
+                (
+                    entry.leased_until
+                    for entry in self._entries.values()
+                    if entry.leased_until > now
+                ),
+                default=deadline,
+            )
+            if deadline is not None and due is not None:
+                due = min(deadline, due)
             try:
                 await wait_for(
                     self._arrived.wait(),
-                    min(remaining, Claiming.recheck_seconds),
+                    None if due is None else due - now,
                 )
             except AsyncTimeoutError:
                 continue
@@ -334,6 +386,7 @@ class InMemoryJobStore:
             entry.payload = None
             entry.leased_until = 0
             entry.expires_at = self._expiry()
+        self._notify(job.identifier)
         return True
 
     async def depth(self) -> int:

@@ -12,8 +12,8 @@ worker, or the next restart, has never heard of.
 
 from app.application.capabilities import JobStore
 from app.application.policies import JobBackend, JobPolicy
-from app.infrastructure.jobs.memory import InMemoryJobStore
-from app.infrastructure.jobs.store import RedisJobStore, connect
+from app.infrastructure.jobs.memory_store import InMemoryJobStore
+from app.infrastructure.jobs.redis_store import RedisJobStore, connect
 
 
 def build_store(policy: JobPolicy) -> JobStore:

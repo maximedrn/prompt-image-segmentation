@@ -30,11 +30,9 @@ class EnvVar:
     AUTH_MODE: ClassVar[str] = "AUTH_MODE"
     SEGMENTATION_USERNAME: ClassVar[str] = "SEGMENTATION_USERNAME"
     SEGMENTATION_PASSWORD: ClassVar[str] = "SEGMENTATION_PASSWORD"
-    HOST: ClassVar[str] = "HOST"
-    PORT: ClassVar[str] = "PORT"
     ENABLE_UI: ClassVar[str] = "ENABLE_UI"
     UI_MOUNT_PATH: ClassVar[str] = "UI_MOUNT_PATH"
-    DEFAULT_SEGMENTER: ClassVar[str] = "DEFAULT_SEGMENTER"
+    SEGMENTER: ClassVar[str] = "SEGMENTER"
     DETECTION_SCORE_THRESHOLD: ClassVar[str] = "DETECTION_SCORE_THRESHOLD"
     TEXT_SCORE_THRESHOLD: ClassVar[str] = "TEXT_SCORE_THRESHOLD"
     MASK_PADDING_PERCENTAGE: ClassVar[str] = "MASK_PADDING_PERCENTAGE"
@@ -70,11 +68,9 @@ class Defaults:
     """
 
     AUTH_MODE: ClassVar[AuthMode] = AuthMode.BASIC
-    HOST: ClassVar[str] = "0.0.0.0"
-    PORT: ClassVar[int] = 7860
     ENABLE_UI: ClassVar[bool] = False
     UI_MOUNT_PATH: ClassVar[str] = "/"
-    DEFAULT_SEGMENTER: ClassVar[str] = "sam_dino"
+    SEGMENTER: ClassVar[str] = "sam_dino"
 
     DETECTION_SCORE_THRESHOLD: ClassVar[float] = 0.3
     TEXT_SCORE_THRESHOLD: ClassVar[float] = 0.25

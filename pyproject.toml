@@ -14,6 +14,7 @@ dependencies = [
     "jinja2>=3.1.6,<4",
     "pydantic>=2.14.4,<3",
     "pydantic-settings>=2.16.3,<3",
+    "pyyaml>=6.0.3,<7",
     "pillow>=13.0.0,<14",
     "numpy>=2.5.5,<3",
     "opencv-python-headless>=5.1.0.95,<6",
@@ -31,6 +32,8 @@ dependencies = [
     "coredis>=6.9.0,<7",
     # Delivers webhooks, and backs starlette's TestClient in the suite.
     "httpx>=0.29.0,<0.30",
+    "infisicalsdk==1.4.1",
+    "requests>=2.34.2,<3",
 ]
 
 [project.optional-dependencies]
@@ -51,6 +54,8 @@ dev = [
     "nuitka>=4.4,<5",
     # This wheel puts node and npx in the venv for ``poe spell``.
     "nodejs-wheel==24.19.0",
+    "types-pyyaml>=6.0.12,<7",
+    "types-requests>=2.33.0,<3",
 ]
 
 [build-system]
@@ -126,8 +131,7 @@ show_error_codes = true
 show_column_numbers = true
 pretty = true
 
-# Only gradio still needs a local stub under ``src/typings``; every
-# other dependency ships types natively.
+# Gradio and the Infisical SDK have narrow local stubs in src/typings.
 
 # Pydantic's generated methods expose ``Any`` internally, tripping
 # ``disallow_any_explicit`` on every BaseModel/BaseSettings subclass.
@@ -136,8 +140,8 @@ pretty = true
 module = [
     "app.interfaces.http.schemas.*",
     "app.application.jobs.results",
-    "app.infrastructure.jobs.store",
-    "app.settings.settings",
+    "app.infrastructure.jobs.redis_documents",
+    "app.settings.runtime",
     "app.domain.*",
 ]
 disable_error_code = ["explicit-any"]

@@ -20,7 +20,7 @@ from app.application.effects import (
     catch_segment_failures,
 )
 from app.application.policies import SegmentationPolicy
-from app.application.use_cases.segment import segment
+from app.application.use_cases.segment_image import segment
 
 
 def wire_segment(

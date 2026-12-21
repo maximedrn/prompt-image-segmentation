@@ -37,6 +37,7 @@ Prompt-driven image segmentation. Give it an image and any text prompt - get bac
 
 ```bash
 cp .env.template .env
+cp config/config.example.yaml config/config.yaml
 
 docker compose --profile [cuda|rocm|cpu] up --build -d
 # API: http://localhost:7860
@@ -49,14 +50,18 @@ Grounding DINO runs at 640 pixels on the short edge, capped at 1066 on
 the long edge, for large objects. SAM and the returned masks use the
 source image coordinates.
 
+Set credentials in `.env` and public runtime settings in
+`config/config.yaml`. The Gradio interface also requires
+`ui.enabled: true` in the YAML and the Docker build argument
+`ENABLE_UI=true`.
+
 ### Hugging Face Space
 
-The Space builds this `Dockerfile`, so it needs three entries under
-*Settings -> Variables and secrets*:
-- `AUTH_MODE=none` for a public demo,
-- `ENABLE_UI=true` to serve the Gradio page at `/`,
-- `JOB_BACKEND=memory`, since the Space runs one container with no Redis
-  beside it. Without it the `/jobs` routes answer `503`.
+The service can load its settings from `SEGMENTATION_CONFIG_YAML` in
+Infisical's `/services/segmentation` scope. Select `SECRETS_MODE=infisical`
+and supply the machine identity listed in `.env.template`. For a public
+demo, set `security.auth: none`, `queue.backend: memory` and
+`ui.enabled: true` in the managed YAML, and build with `ENABLE_UI=true`.
 
 ### Development
 
@@ -64,6 +69,7 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) first.
 
 ```bash
 cp .env.template .env
+cp config/config.example.yaml config/config.yaml
 
 uv sync --locked --extra ui
 uv run --locked --extra ui uvicorn app.interfaces.http:create_app \
@@ -113,6 +119,7 @@ Readiness. `503` until every model is resident, so a container runtime can tell 
 | `prompt`              | string | yes      | `"cat.dog"` or `"cat. dog."` - separators tolerated.         |
 | `negative_prompt`     | string | no       | `"grass.wood"` or `"grass. wood."`.                          |
 | `person_mode`         | bool   | no       | Default `false`.                                             |
+| `require_adult`       | bool   | no       | Default `false`. Refuses when adulthood cannot be confirmed.   |
 | `segmenter`           | string | no       | Backend name. See `GET /segmenters`.                         |
 | `minimum_confidence`  | float  | no       | Drop detections below this. Defaults to `MINIMUM_CONFIDENCE`.|
 | `split_masks`         | bool   | no       | One mask per detection instead of one union. Default `false`.|
@@ -164,7 +171,7 @@ One region when the masks were merged, one per retained detection when `split_ma
 
 ### `GET /jobs/{identifier}/events` (WebSocket)
 
-The same bodies, pushed as the job moves, closing on a terminal state. Carries the Basic credentials on the upgrade request, so it suits server-to-server callers; polling remains for anything that cannot hold a connection.
+Pushes the current job snapshot on connection and each changed state until a terminal result. Send Basic credentials on the upgrade request when authentication is enabled. Reconnect after a transport failure to recover the latest snapshot. Signed callbacks can deliver terminal results without an open socket.
 
 Both the WebSocket and `GET /jobs/{identifier}` expose `progress` once work starts. The stages are `preparing`, `detecting` (Grounding DINO), `refining` (SAM 2 and mask post-processing) and `encoding`. When refinement starts, `progress` has this shape.
 

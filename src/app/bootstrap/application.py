@@ -13,10 +13,10 @@ from app.application.capabilities import (
 from app.application.effects import CaughtSegment
 from app.application.policies import SegmentationPolicy
 from app.application.wiring import wire_segment
-from app.bootstrap.models import Application
-from app.infrastructure.imaging.imaging import OpenCvMaskDilator
-from app.infrastructure.inference.dino import load_detector
-from app.infrastructure.inference.faces import load_face_analyser
+from app.bootstrap.facade import Application
+from app.infrastructure.imaging.image_codec import OpenCvMaskDilator
+from app.infrastructure.inference.grounding_dino import load_detector
+from app.infrastructure.inference.person_screening import load_face_analyser
 from app.infrastructure.inference.sam2 import load_refiner
 from app.settings import Settings
 
@@ -105,7 +105,7 @@ def build(settings: Settings) -> Application:
 
     return Application(
         settings=settings,
-        backends={settings.default_segmenter: wired},
+        backends={settings.segmenter: wired},
         face_analyser=analyser,
     )
 

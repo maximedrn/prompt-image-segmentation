@@ -30,9 +30,9 @@ from app.domain.jobs.constants import Lifecycle
 from app.domain.jobs.models import Job, JobMilestone, JobProgress
 from app.domain.jobs.rules import advance, cancel, fail, queued, start, succeed
 from app.domain.jobs.types import JobStage, JobState
-from app.domain.person.constants import AgeBands, PersonRules
+from app.domain.person.constants import AgeBands, AgeScreenStatus, PersonRules
 from app.domain.person.models import PersonPayload
-from app.domain.person.rules import age_range, certainly_adult
+from app.domain.person.rules import age_range, certainly_adult, classify_age
 from app.domain.segmentation.models import (
     BBox,
     Detection,
@@ -66,6 +66,7 @@ __all__: list[str] = [
     "AgeBand",
     "AgeBands",
     "AgeRange",
+    "AgeScreenStatus",
     "BBox",
     "Detection",
     "DeviceExhausted",
@@ -107,6 +108,7 @@ __all__: list[str] = [
     "binarize",
     "cancel",
     "certainly_adult",
+    "classify_age",
     "clamp_percentage",
     "clamp_score",
     "crop_to_bbox",

@@ -27,26 +27,30 @@ from app.domain import (
     cancel,
     queued,
 )
-from app.infrastructure.jobs.hashing import request_hash
+from app.infrastructure.jobs.request_hash import request_hash
 from app.infrastructure.webhooks.notifier import acceptable
 from app.interfaces.http.auth import (
     Credentials,
     principal_digest,
     require_credentials,
 )
-from app.interfaces.http.constants import (
-    AuthRules,
-    Documented,
+from app.interfaces.http.errors import failure_response
+from app.interfaces.http.failure_constants import (
     ErrorCode,
-    HeaderName,
-    HttpRoute,
     JobMessage,
+)
+from app.interfaces.http.openapi_constants import (
+    Documented,
     OpenApiKey,
     OpenApiTag,
-    RetryAfter,
     RouteDocs,
 )
-from app.interfaces.http.errors import failure_response
+from app.interfaces.http.protocol_constants import (
+    AuthRules,
+    HeaderName,
+    HttpRoute,
+    RetryAfter,
+)
 from app.interfaces.http.rate_limit import enforce_rate_limit
 from app.interfaces.http.routes.dependencies import (
     accepted_bytes,
@@ -120,7 +124,7 @@ async def create_job(
         str | None, Header(alias=HeaderName.idempotency_key)
     ] = None,
 ) -> JobSchema | JSONResponse:
-    """Accept a segmentation and hand back something to poll.
+    """Accept a segmentation and return its job identifier.
 
     A caller that supplies ``Idempotency-Key`` gets the same job back for
     the same request, however many times a flaky connection makes them
@@ -154,7 +158,7 @@ async def create_job(
     application: Application = application_of(request)
     store: JobStore = store_of(request)
 
-    backend: str = form.segmenter or application.settings.default_segmenter
+    backend: str = form.segmenter or application.settings.segmenter
     if backend not in application.backends:
         raise UnknownBackend(
             requested=backend,
@@ -187,6 +191,7 @@ async def create_job(
         prompt=prompt.text,
         backend=backend,
         person_mode=form.person_mode,
+        require_adult=form.require_adult,
         options=form.to_options(),
         callback_url=form.callback_url,
         negative_prompt=None if negative is None else negative.text,
@@ -265,7 +270,7 @@ async def _replayed(
 @segmentation_router.get(
     HttpRoute.job,
     response_model=JobSchema,
-    responses=_failures(Documented.polling),
+    responses=_failures(Documented.snapshot),
     summary=RouteDocs.read_job.summary,
     description=RouteDocs.read_job.description,
 )

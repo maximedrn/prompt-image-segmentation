@@ -59,7 +59,6 @@ def application_fixture() -> Application:
         AUTH_MODE=AuthMode.NONE,
         MASK_PADDING_PERCENTAGE=10.0,
         DILATION_PERCENTAGE=3.0,
-        _env_file=None,
     )
     return build(settings)
 
@@ -93,7 +92,7 @@ def _segment(
     :rtype: app.domain.SegmentedImage
     """
     outcome: SegmentOutcome = application.segment(
-        application.settings.default_segmenter,
+        application.settings.segmenter,
         _load(name),
         Prompt.parse(prompt),
         None,
@@ -229,5 +228,4 @@ def test_face_analysis_ignores_animals(application: Application) -> None:
     for animal in ("dog", "cat"):
         empty: PersonPayload = application.analyse_faces(_load(animal))
         assert empty.genders == (), f"{animal}: {empty.genders}"
-        # No face means vacuously adult, the long-standing contract.
-        assert empty.is_adult is True
+        assert empty.is_adult is False

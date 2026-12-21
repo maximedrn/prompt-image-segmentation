@@ -30,7 +30,7 @@ from app.application.policies import (
     SegmentOptions,
     resolve_options,
 )
-from app.application.use_cases.segment import segment
+from app.application.use_cases.segment_image import segment
 from app.domain import (
     AgeBand,
     AgeRange,
@@ -46,12 +46,15 @@ from app.domain import (
     SegmentRegion,
     SourceImage,
     age_range,
-    binarize,
     bbox_from_mask,
+    binarize,
     certainly_adult,
     crop_to_bbox,
 )
-from app.infrastructure.imaging.imaging import OpenCvMaskDilator, encode_png
+from app.infrastructure.imaging.image_codec import (
+    OpenCvMaskDilator,
+    encode_png,
+)
 from app.interfaces.http.schemas import RegionSchema, SegmentSchema
 
 # The fakes implement capability protocols, which the bootstrap supplies
@@ -422,7 +425,7 @@ def test_age_band_spanning_the_threshold_never_certifies() -> None:
     than years, so the band from ten to nineteen straddles the adult
     threshold. Certifying it would be a guess dressed as a fact.
     """
-    assert certainly_adult(()) is True
+    assert certainly_adult(()) is False
     assert certainly_adult((AgeBand.TWENTIES,)) is True
     assert certainly_adult((AgeBand.TEEN,)) is False
     assert certainly_adult((AgeBand.FORTIES, AgeBand.CHILD)) is False

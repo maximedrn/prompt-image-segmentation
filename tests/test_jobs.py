@@ -41,7 +41,7 @@ from app.domain import (
     start,
     succeed,
 )
-from app.interfaces.http.constants import AuthRules
+from app.interfaces.http.protocol_constants import AuthRules
 from app.interfaces.http.routes.jobs import key_within_limit
 from tests.conftest import segment_body
 
@@ -75,8 +75,9 @@ class RecordingStore:
         del payload
         self.writes.append((job, None))
 
-    async def claim(self) -> JobClaim | None:
+    async def claim(self, *, timeout: float | None = None) -> JobClaim | None:
         """Never hand anything out; the tests drive ``process`` directly."""
+        del timeout
         return None
 
     async def read(

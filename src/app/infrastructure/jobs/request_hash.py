@@ -47,6 +47,8 @@ def _settings_of(payload: JobPayload) -> str:
     }
     if payload.negative_prompt is not None:
         settings[HashRules.negative_prompt] = payload.negative_prompt
+    if payload.require_adult:
+        settings[HashRules.require_adult] = payload.require_adult
     return dumps(
         settings,
         sort_keys=HashRules.sort_keys,

@@ -18,11 +18,13 @@ from fastapi.testclient import TestClient
 from httpx import Response
 
 from app.interfaces.http.application import create_app
-from app.interfaces.http.constants import (
-    HttpRoute,
-    HttpVerb,
+from app.interfaces.http.openapi_constants import (
     OpenApiKey,
     OpenApiTag,
+)
+from app.interfaces.http.protocol_constants import (
+    HttpRoute,
+    HttpVerb,
 )
 from app.interfaces.http.schemas import JsonValue
 from app.settings import AuthMode, Settings
@@ -55,6 +57,7 @@ FORM_PROPERTIES: Final[frozenset[str]] = frozenset({
     "prompt",
     "negative_prompt",
     "person_mode",
+    "require_adult",
     "segmenter",
     "callback_url",
     "minimum_confidence",
@@ -71,6 +74,8 @@ RESULT_PROPERTIES: Final[frozenset[str]] = frozenset({
     "reliable",
     "segmenter",
     "person",
+    "age_screen_status",
+    "adult_screen_passed",
     "exclusion_mask",
 })
 REGION_PROPERTIES: Final[frozenset[str]] = frozenset({
@@ -104,7 +109,7 @@ def _text(value: JsonValue) -> str:
 
 
 def _transport() -> FastAPI:
-    return create_app(Settings(AUTH_MODE=AuthMode.NONE, _env_file=None))
+    return create_app(Settings(AUTH_MODE=AuthMode.NONE))
 
 
 @pytest.fixture(name="document")
@@ -185,7 +190,7 @@ def test_stored_body_ignores_unrecognized_fields() -> None:
 def test_result_omits_an_absent_exclusion_mask() -> None:
     """Mask-only results keep their previous stored and wire fields."""
     assert set(segment_body().model_dump()) == RESULT_PROPERTIES.difference(
-        {"exclusion_mask"}
+        {"age_screen_status", "adult_screen_passed", "exclusion_mask"}
     )
 
 

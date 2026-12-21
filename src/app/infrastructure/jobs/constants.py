@@ -20,7 +20,6 @@ class JobKeys:
     idempotency: ClassVar[str] = "job:idempotency:"
     scope_separator: ClassVar[str] = ":"
     queue: ClassVar[str] = "jobs:queue"
-    wake: ClassVar[str] = "jobs:wake"
     leases: ClassVar[str] = "jobs:leases"
     attempts: ClassVar[str] = "jobs:attempts"
 
@@ -33,7 +32,13 @@ class Claiming:
     #: How long ``claim`` waits before answering ``None``, which is what
     #: lets a shutdown interrupt the worker promptly.
     timeout_seconds: ClassVar[int] = 5
-    recheck_seconds: ClassVar[float] = 1.0
+    retry_immediately: ClassVar[int] = 0
+    no_lease: ClassVar[int] = -1
+    wake_history: ClassVar[int] = 128
+    wake_stream: ClassVar[bytes] = b"jobs:queue:events"
+    from_beginning: ClassVar[bytes] = b"0-0"
+    wake_count: ClassVar[int] = 1
+    block_forever: ClassVar[int] = 0
     batch_size: ClassVar[int] = 32
     milliseconds: ClassVar[int] = 1000
     invalid_reply: ClassVar[str] = "Unexpected Redis job script response"
@@ -44,8 +49,8 @@ class JobScripts:
     """Atomic Redis operations over the queue, documents and lease index."""
 
     admit: ClassVar[str] = """
-local queue, wake, state, payload, image, idempotency = unpack(KEYS)
-local id, claim, limit, ttl, document, metadata, pixels, signal = unpack(ARGV)
+local queue, state, payload, image, idempotency, events = unpack(KEYS)
+local id, claim, limit, ttl, document, metadata, pixels, signal, history = unpack(ARGV)
 if claim ~= '' then
     local spent = redis.call('GET', idempotency)
     if spent then return spent end
@@ -57,8 +62,7 @@ redis.call('SET', payload, metadata, 'EX', ttl)
 redis.call('SET', image, pixels, 'EX', ttl)
 if claim ~= '' then redis.call('SET', idempotency, claim, 'EX', ttl) end
 redis.call('RPUSH', queue, id)
-redis.call('LPUSH', wake, signal)
-redis.call('LTRIM', wake, 0, 0)
+redis.call('XADD', events, 'MAXLEN', history, '*', 'event', signal)
 return length + 1
 """
 
@@ -68,18 +72,19 @@ local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
 """
 
     claim: ClassVar[str] = clock + """
-local queue, leases, attempts = unpack(KEYS)
+local queue, leases, attempts, events = unpack(KEYS)
 local batch, lease, retention, max_attempts = unpack(ARGV)
 local job_prefix, payload_prefix, image_prefix = ARGV[5], ARGV[6], ARGV[7]
 local result_prefix, channel_prefix, signal = ARGV[8], ARGV[9], ARGV[10]
 local queued, running, failed = ARGV[11], ARGV[12], ARGV[13]
 local error_code, error_result = ARGV[14], ARGV[15]
+local history = ARGV[16]
 for _ = 1, tonumber(batch) do
     local expired = redis.call(
         'ZRANGEBYSCORE', leases, '-inf', now, 'LIMIT', 0, 1
     )[1]
     local id = expired or redis.call('LINDEX', queue, 0)
-    if not id then return false end
+    if not id then break end
     local state, payload, image = job_prefix .. id,
         payload_prefix .. id, image_prefix .. id
     local attempt = tonumber(redis.call('HGET', attempts, id) or '0')
@@ -111,6 +116,7 @@ for _ = 1, tonumber(batch) do
             redis.call('PEXPIRE', state, ttl)
             redis.call('PEXPIRE', payload, ttl)
             redis.call('PEXPIRE', image, ttl)
+            redis.call('XADD', events, 'MAXLEN', history, '*', 'event', signal)
         end
         return {attempt, document, metadata, pixels}
     end
@@ -119,7 +125,10 @@ for _ = 1, tonumber(batch) do
         redis.call('HDEL', attempts, id)
     end
 end
-return false
+if redis.call('LLEN', queue) > 0 then return 0 end
+local next_lease = redis.call('ZRANGE', leases, 0, 0, 'WITHSCORES')[2]
+if not next_lease then return -1 end
+return math.max(0, tonumber(next_lease) - now)
 """
 
     ownership: ClassVar[str] = clock + """
@@ -175,11 +184,12 @@ return 1
 @final
 @dataclass(frozen=True, slots=True)
 class JobEvents:
-    """Redis notification channel and recovery interval."""
+    """Redis channel and subscription establishment limit."""
 
     channel_prefix: ClassVar[str] = "job:events:"
     wakeup: ClassVar[str] = "changed"
-    recheck_seconds: ClassVar[float] = 1.0
+    subscribe_timeout_seconds: ClassVar[float] = 5.0
+    subscription_lost: ClassVar[str] = "Job update subscription disconnected."
 
 
 @final
@@ -195,6 +205,7 @@ class HashRules:
     negative_prompt: ClassVar[str] = "negative_prompt"
     backend: ClassVar[str] = "backend"
     person_mode: ClassVar[str] = "person_mode"
+    require_adult: ClassVar[str] = "require_adult"
     options: ClassVar[str] = "options"
 
 

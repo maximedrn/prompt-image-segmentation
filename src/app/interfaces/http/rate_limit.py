@@ -18,7 +18,7 @@ from starlette.requests import HTTPConnection
 
 from app.application.policies import RateLimitPolicy
 from app.domain import RateLimited
-from app.interfaces.http.constants import RateLimitValues
+from app.interfaces.http.protocol_constants import RateLimitValues
 
 
 @final

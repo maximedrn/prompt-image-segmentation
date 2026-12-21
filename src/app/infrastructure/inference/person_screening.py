@@ -27,7 +27,8 @@ from cv2.typing import MatLike
 from huggingface_hub import hf_hub_download
 from numpy import uint8
 from numpy.typing import NDArray
-from torch import device as TorchDevice, dtype as TorchDtype
+from torch import device as TorchDevice
+from torch import dtype as TorchDtype
 from transformers import (
     BatchFeature,
     SiglipForImageClassification,
@@ -179,9 +180,7 @@ class YuNetFaceAnalyser:
     def analyse(self, image: SourceImage) -> PersonPayload:
         """Summarise every face found in the image.
 
-        An image with no face yields an empty payload whose ``is_adult``
-        is vacuously true, which is the contract the API has always
-        exposed.
+        An image with no face yields an empty payload with an unverified age.
 
         :param image: Source image.
         :type image: app.domain.SourceImage

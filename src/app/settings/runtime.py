@@ -2,8 +2,7 @@
 
 from typing import Self, final
 
-from pydantic import Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application.policies import (
     DetectionPolicy,
@@ -15,19 +14,15 @@ from app.application.policies import (
     UploadPolicy,
     WebhookPolicy,
 )
-from app.settings.constants import Defaults, EnvVar, SettingsFile, SettingsText
-from app.settings.types import AuthMode
+from app.settings.auth import AuthMode
+from app.settings.constants import Defaults, EnvVar, SettingsText
 
 
 @final
-class Settings(BaseSettings):
-    """Validated environment configuration."""
+class Settings(BaseModel):
+    """Validated runtime configuration."""
 
-    model_config = SettingsConfigDict(
-        env_file=SettingsFile.path,
-        env_file_encoding=SettingsFile.encoding,
-        extra=SettingsFile.extra,
-    )
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     auth_mode: AuthMode = Field(
         default=Defaults.AUTH_MODE, alias=EnvVar.AUTH_MODE
@@ -38,15 +33,11 @@ class Settings(BaseSettings):
     segmentation_password: str | None = Field(
         default=None, alias=EnvVar.SEGMENTATION_PASSWORD
     )
-    host: str = Field(default=Defaults.HOST, alias=EnvVar.HOST)
-    port: int = Field(default=Defaults.PORT, alias=EnvVar.PORT)
     enable_ui: bool = Field(default=Defaults.ENABLE_UI, alias=EnvVar.ENABLE_UI)
     ui_mount_path: str = Field(
         default=Defaults.UI_MOUNT_PATH, alias=EnvVar.UI_MOUNT_PATH
     )
-    default_segmenter: str = Field(
-        default=Defaults.DEFAULT_SEGMENTER, alias=EnvVar.DEFAULT_SEGMENTER
-    )
+    segmenter: str = Field(default=Defaults.SEGMENTER, alias=EnvVar.SEGMENTER)
     detection_score_threshold: float = Field(
         default=Defaults.DETECTION_SCORE_THRESHOLD,
         alias=EnvVar.DETECTION_SCORE_THRESHOLD,

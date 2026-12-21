@@ -28,13 +28,15 @@ from app.domain import (
     UnknownBackend,
     UploadTooLarge,
 )
-from app.interfaces.http.constants import (
+from app.interfaces.http.failure_constants import (
     ErrorCode,
     FailureText,
-    HeaderName,
     JobMessage,
     LogMessage,
     Message,
+)
+from app.interfaces.http.protocol_constants import (
+    HeaderName,
     RetryAfter,
     Serialisation,
 )
@@ -57,7 +59,7 @@ def failure_response(
     :param status: HTTP status to answer with.
     :type status: http.HTTPStatus
     :param code: Machine-readable failure code.
-    :type code: app.interfaces.http.constants.ErrorCode
+    :type code: app.interfaces.http.failure_constants.ErrorCode
     :param message: Caller-facing explanation, free of internal detail.
     :type message: str
     :param headers: Extra response headers, if the failure carries any.

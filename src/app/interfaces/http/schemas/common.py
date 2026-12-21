@@ -4,7 +4,8 @@ from typing import final
 
 from pydantic import BaseModel, ConfigDict
 
-from app.interfaces.http.constants import ErrorCode, HealthState
+from app.interfaces.http.failure_constants import ErrorCode
+from app.interfaces.http.protocol_constants import HealthState
 
 type JsonValue = (
     str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]

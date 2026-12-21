@@ -9,7 +9,10 @@ without running the lifespan, which is what keeps the weights out of it.
 # calls them, which is what ``allow-global-unused-variables`` flags.
 # pylint: disable=unused-variable
 
+from asyncio import Event
 from base64 import b64encode
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 from io import BytesIO
 from typing import Final, final
@@ -20,13 +23,14 @@ from fastapi.testclient import TestClient
 from httpx import Response
 from PIL import Image as PilImage
 
+from app.application.capabilities.jobs import JobChangeWaiter
 from app.application.jobs import JobResult
 from app.domain import Job, JobStage, JobState, advance, queued, start, succeed
 from app.interfaces.http.application import create_app
 from app.interfaces.http.auth import socket_authorised
-from app.interfaces.http.constants import (
+from app.interfaces.http.failure_constants import ErrorCode
+from app.interfaces.http.protocol_constants import (
     BasicScheme,
-    ErrorCode,
     FormField,
     HeaderName,
     HealthState,
@@ -43,9 +47,6 @@ from tests.conftest import (
 )
 
 type SettingValue = str | int | float | bool | AuthMode | None
-
-#: pydantic-settings reads this, so it is spelled the way it spells it.
-NO_ENV_FILE: Final[str] = "_env_file"
 
 AUTH: Final[tuple[str, str]] = (USERNAME, PASSWORD)
 JOB_ID: Final[str] = "job-under-test"
@@ -66,6 +67,29 @@ class FakeStore:
     def __init__(self) -> None:
         """Start with nothing stored."""
         self.jobs: dict[str, tuple[Job, JobResult | None]] = {}
+        self._watchers: set[Event] = set()
+
+    @asynccontextmanager
+    async def watch(self, _identifier: str) -> AsyncGenerator[JobChangeWaiter]:
+        """Expose test transitions through its socket portal."""
+
+        changed: Event = Event()
+        self._watchers.add(changed)
+
+        async def receive() -> None:
+            await changed.wait()
+            changed.clear()
+
+        try:
+            yield receive
+        finally:
+            self._watchers.discard(changed)
+
+    async def publish(self, job: Job, result: JobResult | None) -> None:
+        """Store the next fixture state and wake the socket."""
+        self.jobs[job.identifier] = (job, result)
+        for watcher in self._watchers:
+            watcher.set()
 
     async def read(
         self, identifier: str
@@ -108,9 +132,6 @@ def _settings(**overrides: SettingValue) -> Settings:
         EnvVar.MAX_UPLOAD_BYTES: UPLOAD_LIMIT,
         EnvVar.RATE_LIMIT_REQUESTS: BUDGET,
         EnvVar.RATE_LIMIT_WINDOW_SECONDS: float(WINDOW_SECONDS),
-        # Pydantic settings' own switch, not one of ours: it stops the
-        # repository's .env from reaching a test.
-        NO_ENV_FILE: None,
     }
     values.update(overrides)
     return Settings(**values)
@@ -339,13 +360,14 @@ def test_the_event_socket_streams_transitions_then_closes(
         )
 
         running: Job = start(job, 1001.0)
-        store.jobs[JOB_ID] = (running, None)
+        socket.portal.call(store.publish, running, None)
         assert (
             JobSchema.model_validate(socket.receive_json()).state
             == JobState.RUNNING
         )
 
-        store.jobs[JOB_ID] = (
+        socket.portal.call(
+            store.publish,
             succeed(running, 1002.0),
             JobResult(error=None, body=None),
         )
@@ -377,7 +399,7 @@ def test_event_socket_reports_fast_stages_and_resumes_at_latest(
     ) as socket:
         first: JobSchema = JobSchema.model_validate(socket.receive_json())
         assert first.progress is None
-        store.jobs[JOB_ID] = (running, None)
+        socket.portal.call(store.publish, running, None)
 
         for sequence, stage in enumerate(JobStage, start=1):
             update: JobSchema = JobSchema.model_validate(socket.receive_json())
@@ -393,7 +415,9 @@ def test_event_socket_reports_fast_stages_and_resumes_at_latest(
     ) as socket:
         resumed: JobSchema = JobSchema.model_validate(socket.receive_json())
         assert resumed.progress == running.progress
-        store.jobs[JOB_ID] = (succeed(running, 1002.0), JobResult())
+        socket.portal.call(
+            store.publish, succeed(running, 1002.0), JobResult()
+        )
         done: JobSchema = JobSchema.model_validate(socket.receive_json())
         assert done.state is JobState.SUCCEEDED
         assert done.progress is not None
@@ -420,11 +444,9 @@ def test_an_image_past_the_pixel_ceiling_is_refused() -> None:
 def test_the_event_socket_is_budgeted_like_any_other_request(
     client: TestClient,
 ) -> None:
-    """A subscription costs a poll every quarter second, so it counts.
+    """A subscription consumes a rate-limited WebSocket upgrade.
 
-    Without this a caller holds open as many sockets as it likes, each
-    one reading the store four times a second, none of them charged
-    against the budget the HTTP routes share.
+    Upgrades are charged against the same budget as the HTTP routes.
     """
     store: FakeStore = FakeStore()
     client.app.state.store = (

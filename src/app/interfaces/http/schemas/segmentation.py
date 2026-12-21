@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.policies import SegmentOptions
 from app.domain import PercentageBounds, ScoreBounds
-from app.interfaces.http.constants import FormDescription
+from app.interfaces.http.openapi_constants import FormDescription
 
 
 @final
@@ -38,6 +38,9 @@ class SegmentForm(BaseModel):
     )
     person_mode: bool = Field(
         default=False, description=FormDescription.person_mode
+    )
+    require_adult: bool = Field(
+        default=False, description=FormDescription.require_adult
     )
     segmenter: str | None = Field(
         default=None, description=FormDescription.segmenter

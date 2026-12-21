@@ -1,9 +1,19 @@
 """Literals of the face-analysis contract."""
 
 from dataclasses import dataclass
+from enum import StrEnum, unique
 from typing import ClassVar, final
 
 from app.domain.types import AgeBand, AgeRange
+
+
+@unique
+class AgeScreenStatus(StrEnum):
+    """Classification of an optional or required face estimate."""
+
+    ADULT_ESTIMATE = "adult_estimate"
+    AGE_RESTRICTED = "age_restricted"
+    AGE_UNVERIFIED = "age_unverified"
 
 
 @final
@@ -37,4 +47,4 @@ class AgeBands:
     }
 
 
-__all__: list[str] = ["AgeBands", "PersonRules"]
+__all__: list[str] = ["AgeBands", "AgeScreenStatus", "PersonRules"]

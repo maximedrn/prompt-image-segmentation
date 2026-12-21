@@ -1,6 +1,7 @@
 """Pure rules over a face analysis."""
 
-from app.domain.person.constants import AgeBands, PersonRules
+from app.domain.person.constants import AgeBands, AgeScreenStatus, PersonRules
+from app.domain.person.models import PersonPayload
 from app.domain.types import AgeBand, AgeRange
 
 
@@ -28,17 +29,36 @@ def certainly_adult(bands: tuple[AgeBand, ...]) -> bool:
     than merely likely - a deliberate tightening over the numeric
     estimate this replaced.
 
-    An image with no face is vacuously adult, which is the contract the
-    API has always exposed.
+    An image with no detected face cannot establish adulthood.
 
     :param bands: One band per detected face.
     :type bands: tuple[app.domain.types.AgeBand, ...]
-    :returns: ``True`` when no face can be a minor.
+    :returns: ``True`` when each detected face clears the age threshold.
     :rtype: bool
     """
-    return all(
+    return bool(bands) and all(
         age_range(band).youngest >= PersonRules.adult_age for band in bands
     )
 
 
-__all__: list[str] = ["age_range", "certainly_adult"]
+def classify_age(person: PersonPayload | None) -> AgeScreenStatus:
+    """Classify the available face estimate independently of segmentation.
+
+    :param person: Face summary, if one is available.
+    :type person: PersonPayload | None
+    :returns: The classification of the supplied face estimate.
+    :rtype: AgeScreenStatus
+    """
+    if person is None or not person.age_bands:
+        return AgeScreenStatus.AGE_UNVERIFIED
+    if person.is_adult and certainly_adult(person.age_bands):
+        return AgeScreenStatus.ADULT_ESTIMATE
+    if any(
+        age_range(band).oldest < PersonRules.adult_age
+        for band in person.age_bands
+    ):
+        return AgeScreenStatus.AGE_RESTRICTED
+    return AgeScreenStatus.AGE_UNVERIFIED
+
+
+__all__: list[str] = ["age_range", "certainly_adult", "classify_age"]

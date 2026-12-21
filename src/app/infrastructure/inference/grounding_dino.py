@@ -7,7 +7,9 @@ only two modules allowed to import ``transformers``.
 from functools import partial
 from typing import final
 
-from torch import Tensor, device as TorchDevice, dtype as TorchDtype
+from torch import Tensor
+from torch import device as TorchDevice
+from torch import dtype as TorchDtype
 from transformers import (
     BatchFeature,
     GroundingDinoForObjectDetection,

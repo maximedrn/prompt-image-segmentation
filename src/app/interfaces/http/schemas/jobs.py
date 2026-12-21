@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.jobs.results import SegmentSchema
 from app.domain import Job, JobProgress, JobState
-from app.interfaces.http.constants import (
+from app.interfaces.http.openapi_constants import (
     JobDescription,
     JobExample,
     JobField,

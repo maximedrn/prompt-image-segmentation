@@ -9,18 +9,22 @@ from http import HTTPStatus
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from app.interfaces.http.constants import (
+from app.interfaces.http.errors import failure_response
+from app.interfaces.http.failure_constants import (
     ErrorCode,
-    HealthState,
-    HttpRoute,
     JobMessage,
     Message,
+)
+from app.interfaces.http.openapi_constants import (
     OpenApiKey,
     OpenApiTag,
     RouteDocs,
+)
+from app.interfaces.http.protocol_constants import (
+    HealthState,
+    HttpRoute,
     StateKey,
 )
-from app.interfaces.http.errors import failure_response
 from app.interfaces.http.routes.dependencies import application_of, store_of
 from app.interfaces.http.schemas import (
     ErrorSchema,

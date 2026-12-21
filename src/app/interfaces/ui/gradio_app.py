@@ -15,12 +15,9 @@ from gradio import (
     Checkbox,
     Column,
     Dropdown,
-    Image as GradioImage,
-    Markdown,
-    Row,
-    Textbox,
-    mount_gradio_app,
 )
+from gradio import Image as GradioImage
+from gradio import Markdown, Row, Textbox, mount_gradio_app
 from numpy import array, uint8
 from PIL import Image as PilImage
 from PIL.Image import Image
@@ -28,6 +25,7 @@ from PIL.Image import Image
 from app.bootstrap import Application, SegmentOutcome
 from app.domain import (
     DeviceExhausted,
+    FaceAnalysisUnavailable,
     ImageMode,
     NoDetection,
     PersonPayload,
@@ -35,9 +33,13 @@ from app.domain import (
     SegmentedImage,
     SegmentRegion,
     SourceImage,
+    classify_age,
 )
-from app.infrastructure.imaging.imaging import encode_png
-from app.interfaces.http.constants import Serialisation, StateKey
+from app.infrastructure.imaging.image_codec import encode_png
+from app.interfaces.http.protocol_constants import (
+    Serialisation,
+    StateKey,
+)
 from app.interfaces.http.schemas import (
     JsonValue,
     RegionSchema,
@@ -101,9 +103,12 @@ class SegmentationUi:
             pixels=array(image.convert(ImageMode.RGB), dtype=uint8)
         )
         parsed: Prompt = Prompt.parse(prompt)
-        person: PersonPayload | None = (
-            wired.analyse_faces(source) if person_mode else None
-        )
+        try:
+            person: PersonPayload | None = (
+                wired.analyse_faces(source) if person_mode else None
+            )
+        except FaceAnalysisUnavailable:
+            person = None
         outcome: SegmentOutcome = wired.segment(
             backend, source, parsed, person
         )
@@ -126,6 +131,9 @@ class SegmentationUi:
                     prompt=parsed.text,
                     segmenter=backend,
                     regions=RegionSchema.of_all(outcome.regions, encode_png),
+                    age_screen_status=(
+                        classify_age(person) if person_mode else None
+                    ),
                 )
                 # The panel gets everything but the payloads themselves:
                 # base64 blobs are unreadable and dwarf the rest.
@@ -219,7 +227,7 @@ def mount_ui(application: FastAPI, settings: Settings) -> None:
     ui: SegmentationUi = SegmentationUi(application)
     mount_gradio_app(
         application,
-        ui.blocks([settings.default_segmenter]),
+        ui.blocks([settings.segmenter]),
         path=settings.ui_mount_path,
         auth=credentials,
     )

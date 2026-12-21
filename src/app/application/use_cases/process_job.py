@@ -14,7 +14,7 @@ from logging import Logger, getLogger
 from time import time
 from typing import Final
 
-from anyio import create_task_group, from_thread, sleep, to_thread
+from anyio import CancelScope, create_task_group, from_thread, sleep, to_thread
 
 from app.application.capabilities import JobNotifier, JobStore
 from app.application.jobs import (
@@ -51,7 +51,7 @@ async def _announce(
     """Push a terminal state, if the caller asked to be pushed to.
 
     A delivery that fails must not fail the job it announces: the
-    answer is already stored, and polling still reaches it.
+    answer is already stored and available on reconnect.
 
     :param notifier: Who delivers, when deliveries are configured.
     :type notifier: app.application.capabilities.JobNotifier | None
@@ -191,7 +191,6 @@ async def process(
 async def consume(
     store: JobStore,
     segmenter: Segmenter,
-    running: Callable[[], bool],
     notifier: JobNotifier | None = None,
 ) -> None:
     """Claim and run jobs until asked to stop.
@@ -204,28 +203,25 @@ async def consume(
     :type store: app.application.capabilities.JobStore
     :param segmenter: Runs the pipeline for one payload.
     :type segmenter: Segmenter
-    :param running: Answers whether the worker should keep going.
-    :type running: collections.abc.Callable[[], bool]
     :param notifier: Who pushes outcomes, when one is configured.
     :type notifier: app.application.capabilities.JobNotifier | None
     """
-    # Deliberate: a plain loop, because the queue has no end condition
-    # of its own; the flag is what a shutdown flips.
-    while running():  # pylint: disable=while-used
+    while True:  # pylint: disable=while-used
         try:
-            claimed: JobClaim | None = await store.claim()
+            claimed: JobClaim | None = await store.claim(timeout=None)
         except JobStoreUnavailable:
             _logger.warning(WorkerLog.claim_failed)
             await sleep(WorkerLog.claim_retry_seconds)
             continue
         if claimed is None:
             continue
-        try:
-            await process(store, segmenter, claimed, notifier)
-        # The worker outlives any single job; the alternative is a queue
-        # that stops moving because one payload was pathological.
-        except Exception:  # pylint: disable=broad-except
-            _logger.exception(WorkerLog.job_defect, claimed.job.identifier)
+        with CancelScope(shield=True):
+            try:
+                await process(store, segmenter, claimed, notifier)
+            # The worker outlives any single job; the alternative is a queue
+            # that stops moving because one payload was pathological.
+            except Exception:  # pylint: disable=broad-except
+                _logger.exception(WorkerLog.job_defect, claimed.job.identifier)
 
 
 __all__: list[str] = ["Segmenter", "consume", "process"]

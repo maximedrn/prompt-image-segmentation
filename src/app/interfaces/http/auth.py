@@ -20,7 +20,11 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from app.infrastructure.imaging.types import TextEncoding
-from app.interfaces.http.constants import AuthRules, BasicScheme, Message
+from app.interfaces.http.failure_constants import Message
+from app.interfaces.http.protocol_constants import (
+    AuthRules,
+    BasicScheme,
+)
 from app.settings import Settings
 
 _SECURITY: HTTPBasic = HTTPBasic(auto_error=False)

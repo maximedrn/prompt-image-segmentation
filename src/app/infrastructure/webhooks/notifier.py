@@ -144,8 +144,8 @@ class SignedWebhookNotifier:
     ) -> None:
         """Deliver one terminal state, retrying a few times.
 
-        Delivery is best effort by design: polling and the socket both
-        remain, so a caller is never left with only this.
+        The WebSocket and the snapshot API can recover a stored result
+        when a best-effort delivery fails.
 
         The destination is re-checked here even though acceptance
         already checked it. Minutes can pass between the two, and a name

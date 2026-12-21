@@ -10,12 +10,13 @@ OpenAPI document is generated from.
 """
 
 from collections.abc import Callable
-from typing import Self, final
+from typing import Literal, Self, final
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.jobs.constants import ResultDescription
 from app.domain import (
+    AgeScreenStatus,
     BBox,
     Detection,
     MaskArray,
@@ -196,6 +197,14 @@ class SegmentSchema(BaseModel):
     reliable: bool = Field(..., description=ResultDescription.reliable)
     segmenter: str
     person: PersonSchema | None = None
+    age_screen_status: AgeScreenStatus | None = Field(
+        default=None,
+        description=ResultDescription.age_screen_status,
+        exclude_if=lambda status: status is None,
+    )
+    adult_screen_passed: Literal[True] | None = Field(
+        default=None, exclude_if=lambda result: result is None
+    )
     exclusion_mask: str | None = Field(
         default=None,
         description=ResultDescription.exclusion_mask,
@@ -210,6 +219,9 @@ class SegmentSchema(BaseModel):
         segmenter: str,
         regions: list[RegionSchema],
         exclusion_mask: str | None = None,
+        *,
+        adult_screen_passed: Literal[True] | None = None,
+        age_screen_status: AgeScreenStatus | None = None,
     ) -> Self:
         """Assemble the response from a domain result.
 
@@ -223,6 +235,10 @@ class SegmentSchema(BaseModel):
         :type regions: list[RegionSchema]
         :param exclusion_mask: Encoded full-frame exclusion, if one exists.
         :type exclusion_mask: str | None
+        :param adult_screen_passed: Attestation of a required adult check.
+        :type adult_screen_passed: Literal[True] | None
+        :param age_screen_status: Classification of the face estimate.
+        :type age_screen_status: AgeScreenStatus | None
         :returns: The wire representation.
         :rtype: SegmentSchema
         """
@@ -237,6 +253,8 @@ class SegmentSchema(BaseModel):
             reliable=result.reliable,
             segmenter=segmenter,
             exclusion_mask=exclusion_mask,
+            adult_screen_passed=adult_screen_passed,
+            age_screen_status=age_screen_status,
             person=(
                 None
                 if result.person is None

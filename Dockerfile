@@ -75,7 +75,7 @@ RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=cache,target=/root/.cache/uv \
     uv pip install --no-deps --require-hashes --requirement /tmp/requirements.txt \
     && uv pip check \
-    && python -m compileall -q -j 0 "${VIRTUAL_ENV}"
+    && python -m compileall -q -j 0 -x '/aenum/_py2[.]py$' "${VIRTUAL_ENV}"
 
 FROM runtime-dependencies AS build
 
@@ -159,7 +159,9 @@ USER segmentation
 # pull several gigabytes back to do it. Building the transport touches
 # every layer that matters - the venv, the .so, the settings - and loads
 # no weights, so it costs a second.
-RUN AUTH_MODE=none python -c \
+RUN --mount=type=bind,source=config/config.example.yaml,target=/tmp/config.yaml \
+    SEGMENTATION_CONFIG=/tmp/config.yaml \
+    SEGMENTATION_USERNAME=build-check SEGMENTATION_PASSWORD=build-check-only python -c \
         "import app;" \
         "assert app.__compiled__;" \
         "from app.interfaces.http import create_app;" \

@@ -30,16 +30,21 @@ window.
 
 from asyncio import Event
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+)
 from functools import partial
+from math import ceil
 from time import monotonic
-from typing import Final, Self, final
+from typing import Final, final
 
 from anyio import create_task_group, move_on_after
 from coredis import Redis
 from coredis.commands import Script
 from coredis.exceptions import RedisError
-from pydantic import BaseModel, ConfigDict, Field
+from coredis.response.types import StreamEntry
 
 from app.application.capabilities.jobs import JobChangeWaiter
 from app.application.jobs import (
@@ -49,13 +54,10 @@ from app.application.jobs import (
     JobPayload,
     JobResult,
 )
-from app.application.jobs.results import SegmentSchema
-from app.application.policies import JobPolicy, SegmentOptions
+from app.application.policies import JobPolicy
 from app.domain import (
     Admission,
     Job,
-    JobMilestone,
-    JobStage,
     JobState,
     JobStoreUnavailable,
 )
@@ -64,6 +66,12 @@ from app.infrastructure.jobs.constants import (
     JobEvents,
     JobKeys,
     JobScripts,
+)
+from app.infrastructure.jobs.redis_documents import (
+    IdempotencyDocument,
+    JobDocument,
+    PayloadDocument,
+    ResultDocument,
 )
 
 _ADMIT: Final[Script[bytes]] = Script(script=JobScripts.admit)
@@ -91,147 +99,10 @@ async def _reachable() -> AsyncGenerator[None]:
         raise JobStoreUnavailable(detail=str(error)) from error
 
 
-@final
-class _PayloadDocument(BaseModel):
-    """How a payload's metadata is written to and read from the store.
-
-    Pydantic here for the same reason as at the HTTP boundary: what
-    comes back out of a store is untrusted text until something has
-    checked its shape. The image travels beside this, as bytes.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    prompt: str
-    backend: str
-    person_mode: bool
-    options: SegmentOptions
-    callback_url: str | None = None
-    negative_prompt: str | None = Field(
-        default=None, exclude_if=lambda prompt: prompt is None
-    )
-
-    @classmethod
-    def of(cls, payload: JobPayload) -> Self:
-        """Project a payload onto its stored form, image excepted.
-
-        :param payload: What the worker will need.
-        :type payload: app.application.jobs.JobPayload
-        :returns: The storable document.
-        :rtype: _PayloadDocument
-        """
-        return cls(
-            prompt=payload.prompt,
-            backend=payload.backend,
-            person_mode=payload.person_mode,
-            options=payload.options,
-            callback_url=payload.callback_url,
-            negative_prompt=payload.negative_prompt,
-        )
-
-    def payload(self, image: bytes) -> JobPayload:
-        """Rebuild the payload as it was accepted.
-
-        :param image: The bytes stored alongside this document.
-        :type image: bytes
-        :returns: The payload.
-        :rtype: app.application.jobs.JobPayload
-        """
-        return JobPayload(
-            image=image,
-            prompt=self.prompt,
-            backend=self.backend,
-            person_mode=self.person_mode,
-            options=self.options,
-            callback_url=self.callback_url,
-            negative_prompt=self.negative_prompt,
-        )
-
-
-@final
-class _IdempotencyDocument(BaseModel):
-    """What one spent idempotency key remembers.
-
-    The hash is what tells a replay from a conflict: the same key with
-    the same request is the client retrying, and with a different one it
-    is a client reusing a key it should not have. Only the hash is kept,
-    never the request -- comparing digests answers the question, and
-    storing the payload twice would double what an abandoned key costs.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    request_hash: str
-    identifier: str
-
-
-@final
-class _JobDocument(BaseModel):
-    """How a job's state is written to and read from the store."""
-
-    model_config = ConfigDict(frozen=True)
-
-    identifier: str
-    state: JobState
-    created_at: float
-    updated_at: float
-    error: str | None = None
-    milestones: tuple[JobMilestone, ...] = Field(
-        default=(), max_length=len(JobStage)
-    )
-
-    @classmethod
-    def of(cls, job: Job) -> Self:
-        """Project a job onto its stored form.
-
-        :param job: The job to record.
-        :type job: app.domain.Job
-        :returns: The storable document.
-        :rtype: _JobDocument
-        """
-        return cls(
-            identifier=job.identifier,
-            state=job.state,
-            created_at=job.created_at,
-            updated_at=job.updated_at,
-            error=job.error,
-            milestones=job.milestones,
-        )
-
-    def job(self) -> Job:
-        """Rebuild the recorded job.
-
-        :returns: The job.
-        :rtype: app.domain.Job
-        """
-        return Job(
-            identifier=self.identifier,
-            state=self.state,
-            created_at=self.created_at,
-            updated_at=self.updated_at,
-            error=self.error,
-            milestones=self.milestones,
-        )
-
-
-@final
-class _ResultDocument(BaseModel):
-    """How a finished job's answer is stored.
-
-    ``body`` is the model, so what comes back out of Redis is validated
-    against the schema before anything reads a field of it - which is
-    the whole reason a document sits between the store and the wire.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    body: SegmentSchema | None = None
-    error: str | None = None
-
-
-async def _wait_for_change(changed: Event) -> None:
-    with move_on_after(JobEvents.recheck_seconds):
-        await changed.wait()
+async def _wait_for_change(changed: Event, disconnected: Event) -> None:
+    await changed.wait()
+    if disconnected.is_set():
+        raise JobStoreUnavailable(JobEvents.subscription_lost)
     changed.clear()
 
 
@@ -338,7 +209,7 @@ class RedisJobStore:
                 + JobKeys.scope_separator
                 + idempotency.key
             )
-            claim = _IdempotencyDocument(
+            claim = IdempotencyDocument(
                 request_hash=idempotency.request_hash,
                 identifier=job.identifier,
             ).model_dump_json()
@@ -347,37 +218,43 @@ class RedisJobStore:
                 client=self._client,
                 keys=[
                     JobKeys.queue,
-                    JobKeys.wake,
                     job_key,
                     payload_key,
                     image_key,
                     claim_key,
+                    Claiming.wake_stream,
                 ],
                 args=[
                     job.identifier,
                     claim,
                     self._policy.max_queue_depth,
                     self._policy.retention_seconds,
-                    _JobDocument.of(job).model_dump_json(),
-                    _PayloadDocument.of(payload).model_dump_json(),
+                    JobDocument.of(job).model_dump_json(),
+                    PayloadDocument.of(payload).model_dump_json(),
                     payload.image,
                     JobEvents.wakeup,
+                    Claiming.wake_history,
                 ],
             )
         if isinstance(reply, int):
             return Admission.accepted(reply - 1) if reply else Admission.full()
         if isinstance(reply, bytes) and idempotency is not None:
-            record = _IdempotencyDocument.model_validate_json(reply)
+            record = IdempotencyDocument.model_validate_json(reply)
             if record.request_hash == idempotency.request_hash:
                 return Admission.replay(record.identifier)
             return Admission.conflict()
         raise TypeError(Claiming.invalid_reply)
 
-    async def _claim_once(self) -> JobClaim | None:
+    async def _claim_once(self) -> JobClaim | int:
         async with _reachable():
             reply: object = await _CLAIM(
                 client=self._client,
-                keys=[JobKeys.queue, JobKeys.leases, JobKeys.attempts],
+                keys=[
+                    JobKeys.queue,
+                    JobKeys.leases,
+                    JobKeys.attempts,
+                    Claiming.wake_stream,
+                ],
                 args=[
                     Claiming.batch_size,
                     self._lease_ms,
@@ -393,12 +270,13 @@ class RedisJobStore:
                     JobState.RUNNING,
                     JobState.FAILED,
                     JobFailure.defect,
-                    _ResultDocument(error=JobFailure.defect).model_dump_json(),
+                    ResultDocument(error=JobFailure.defect).model_dump_json(),
+                    Claiming.wake_history,
                 ],
             )
         match reply:
-            case None | False:
-                return None
+            case int() as wait_ms:
+                return wait_ms
             case [
                 int() as attempt,
                 bytes() as state,
@@ -406,8 +284,8 @@ class RedisJobStore:
                 bytes() as image,
             ]:
                 return JobClaim(
-                    _JobDocument.model_validate_json(state).job(),
-                    _PayloadDocument.model_validate_json(metadata).payload(
+                    JobDocument.model_validate_json(state).job(),
+                    PayloadDocument.model_validate_json(metadata).payload(
                         image
                     ),
                     attempt,
@@ -416,26 +294,51 @@ class RedisJobStore:
             case _:
                 raise TypeError(Claiming.invalid_reply)
 
-    async def claim(self) -> JobClaim | None:
+    async def claim(
+        self, *, timeout: float | None = Claiming.timeout_seconds
+    ) -> JobClaim | None:
         """Wait for an admissible job or for an expired lease.
 
-        The wake list carries only a signal. Losing it between a pop
-        and a claim leaves the job in the durable list.
-
+        :param timeout: Optional caller deadline in seconds.
+        :type timeout: float | None
         :returns: The claimed job or ``None`` when the wait elapsed.
         :rtype: app.application.jobs.JobClaim | None
         """
-        deadline: float = monotonic() + Claiming.timeout_seconds
+        deadline: float | None = (
+            None if timeout is None else monotonic() + timeout
+        )
+        async with _reachable():
+            latest = await self._client.xrevrange(
+                Claiming.wake_stream, count=Claiming.wake_count
+            )
+        cursor: bytes | str = (
+            latest[0].identifier if latest else Claiming.from_beginning
+        )
         while True:  # pylint: disable=while-used
-            if (claimed := await self._claim_once()) is not None:
-                return claimed
-            if (remaining := deadline - monotonic()) <= 0:
-                return None
-            async with _reachable():
-                await self._client.blpop(
-                    [JobKeys.wake],
-                    timeout=min(remaining, Claiming.recheck_seconds),
+            outcome: JobClaim | int = await self._claim_once()
+            if isinstance(outcome, JobClaim):
+                return outcome
+            remaining: int = Claiming.block_forever
+            if deadline is not None:
+                remaining = ceil(
+                    (deadline - monotonic()) * Claiming.milliseconds
                 )
+                if remaining <= 0:
+                    return None
+            if outcome == Claiming.retry_immediately:
+                continue
+            if outcome != Claiming.no_lease:
+                remaining = min(outcome, remaining) if remaining else outcome
+            async with _reachable():
+                changed: dict[bytes, tuple[StreamEntry, ...]] | None = (
+                    await self._client.xread(
+                        {Claiming.wake_stream: cursor},
+                        count=Claiming.wake_count,
+                        block=remaining,
+                    )
+                )
+            if changed:
+                cursor = changed[Claiming.wake_stream][-1].identifier
 
     async def renew(self, identifier: str, attempt: int) -> bool:
         """Extend the live lease for exactly one attempt.
@@ -492,48 +395,65 @@ class RedisJobStore:
         document, stored_result = stored
         if document is None:
             return None
-        job: Job = _JobDocument.model_validate_json(document).job()
+        job: Job = JobDocument.model_validate_json(document).job()
         if not job.terminal or stored_result is None:
             return job, None
-        result: _ResultDocument = _ResultDocument.model_validate_json(
+        result: ResultDocument = ResultDocument.model_validate_json(
             stored_result
         )
         return job, JobResult(body=result.body, error=result.error)
 
     async def _listen(
-        self, identifier: str, subscribed: Event, changed: Event
+        self,
+        channel: str,
+        subscribed: Event,
+        changed: Event,
+        disconnected: Event,
     ) -> None:
-        channel: str = JobEvents.channel_prefix + identifier
         try:
             async with self._client.pubsub(
-                channels=[channel], ignore_subscribe_messages=True
+                channels=[channel], ignore_subscribe_messages=False
             ) as subscription:
                 subscribed.set()
                 async for _ in subscription:
                     changed.set()
         except* (RedisError, OSError):
-            # The watcher still reads the saved state after a timeout.
-            pass
+            disconnected.set()
         finally:
+            disconnected.set()
+            changed.set()
             subscribed.set()
 
-    @asynccontextmanager
-    async def watch(self, identifier: str) -> AsyncGenerator[JobChangeWaiter]:
-        """Wait for job changes, with a timed check if a message is lost.
+    def watch(
+        self, identifier: str
+    ) -> AbstractAsyncContextManager[JobChangeWaiter]:
+        """Wait for notifications from the active Redis subscription.
 
         :param identifier: Job whose changes the caller wants.
         :type identifier: str
-        :yields: A waiter that wakes up on a notification or timeout.
-        :rtype: collections.abc.AsyncGenerator[JobChangeWaiter]
+        :returns: The scoped waiter for changes and disconnections.
+        :rtype: contextlib.AbstractAsyncContextManager[JobChangeWaiter]
         """
+        return self._watch_channel(JobEvents.channel_prefix + identifier)
+
+    @asynccontextmanager
+    async def _watch_channel(
+        self, channel: str
+    ) -> AsyncGenerator[JobChangeWaiter]:
         subscribed: Event = Event()
         changed: Event = Event()
+        disconnected: Event = Event()
         async with create_task_group() as tasks:
-            tasks.start_soon(self._listen, identifier, subscribed, changed)
-            with move_on_after(JobEvents.recheck_seconds):
+            tasks.start_soon(
+                self._listen, channel, subscribed, changed, disconnected
+            )
+            with move_on_after(JobEvents.subscribe_timeout_seconds):
                 await subscribed.wait()
+            if not subscribed.is_set():
+                disconnected.set()
+                changed.set()
             try:
-                yield partial(_wait_for_change, changed)
+                yield partial(_wait_for_change, changed, disconnected)
             finally:
                 tasks.cancel_scope.cancel()
 
@@ -577,11 +497,11 @@ class RedisJobStore:
                         job.identifier,
                         str() if attempt is None else attempt,
                         self._policy.retention_seconds,
-                        _JobDocument.of(job).model_dump_json(),
+                        JobDocument.of(job).model_dump_json(),
                         (
                             str()
                             if result is None
-                            else _ResultDocument(
+                            else ResultDocument(
                                 body=result.body, error=result.error
                             ).model_dump_json()
                         ),

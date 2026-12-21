@@ -53,8 +53,8 @@ from app.domain import (
     succeed,
 )
 from app.infrastructure.jobs import build_store
-from app.infrastructure.jobs.hashing import request_hash
-from app.infrastructure.jobs.store import RedisJobStore, connect
+from app.infrastructure.jobs.redis_store import RedisJobStore, connect
+from app.infrastructure.jobs.request_hash import request_hash
 from tests.conftest import segment_body
 
 URL: Final[str] = environ.get("REDIS_URL", "redis://localhost:6379/15")

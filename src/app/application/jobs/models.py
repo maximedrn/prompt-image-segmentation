@@ -35,6 +35,7 @@ class JobPayload:
     #: Where to post the outcome, when the caller asked for a push.
     callback_url: str | None = None
     negative_prompt: str | None = None
+    require_adult: bool = False
 
 
 @final

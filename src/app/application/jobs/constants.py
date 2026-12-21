@@ -52,8 +52,10 @@ class ResultDescription:
         " age_bands."
     )
     is_adult: ClassVar[str] = (
-        "True only when no face can be a minor. The band spanning the"
-        " threshold never certifies adulthood."
+        "True only when every detected face clears the age threshold."
+    )
+    age_screen_status: ClassVar[str] = (
+        "Classification of the face estimate when screening was requested."
     )
     mask: ClassVar[str] = "Base64 PNG grayscale mask."
     exclusion_mask: ClassVar[str] = (

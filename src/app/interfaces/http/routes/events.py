@@ -6,10 +6,7 @@ the handler instead, and a refusal closes the socket rather than
 answering a status a socket cannot carry.
 """
 
-from asyncio import sleep
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, suppress
-from functools import partial
+from contextlib import suppress
 
 from anyio import create_task_group
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -17,11 +14,11 @@ from starlette.websockets import WebSocketState
 
 from app.application.capabilities import JobStore
 from app.application.capabilities.jobs import JobChangeWaiter, JobUpdates
-from app.domain import Job
+from app.domain import Job, JobStoreUnavailable
 from app.interfaces.http.auth import socket_authorised
-from app.interfaces.http.constants import (
+from app.interfaces.http.openapi_constants import OpenApiTag
+from app.interfaces.http.protocol_constants import (
     HttpRoute,
-    OpenApiTag,
     Serialisation,
     SocketRules,
 )
@@ -31,17 +28,6 @@ from app.interfaces.http.schemas import JobSchema
 from app.settings import Settings
 
 events_router: APIRouter = APIRouter(tags=[OpenApiTag.segmentation])
-
-
-@asynccontextmanager
-async def _watch(
-    store: JobStore, identifier: str
-) -> AsyncGenerator[JobChangeWaiter]:
-    if isinstance(store, JobUpdates):
-        async with store.watch(identifier) as wait:
-            yield wait
-    else:
-        yield partial(sleep, SocketRules.poll_seconds)
 
 
 async def _stream(
@@ -96,9 +82,7 @@ async def _stream(
 async def job_events(websocket: WebSocket, identifier: str) -> None:
     """Stream one job's transitions until it stops moving.
 
-    Exists so a caller does not have to poll: the same states, pushed
-    as they happen, and the socket closes itself on a terminal one.
-    Polling remains for anything that cannot hold a connection.
+    Each committed state is pushed, with a fresh snapshot after reconnect.
 
     :param websocket: The upgraded connection.
     :type websocket: fastapi.WebSocket
@@ -113,15 +97,22 @@ async def job_events(websocket: WebSocket, identifier: str) -> None:
     if not within_rate_limit(websocket):
         await websocket.close(code=SocketRules.try_again_later)
         return
-    await websocket.accept()
     store: JobStore = websocket.app.state.store
+    if not isinstance(store, JobUpdates):
+        await websocket.close(code=SocketRules.try_again_later)
+        return
+    updates: JobUpdates = store
+    await websocket.accept()
     async with create_task_group() as tasks:
 
         async def forward() -> None:
             """Release the connection when the job or socket closes."""
             with suppress(WebSocketDisconnect):
-                async with _watch(store, identifier) as wait:
-                    await _stream(websocket, store, identifier, wait)
+                async with updates.watch(identifier) as wait:
+                    try:
+                        await _stream(websocket, store, identifier, wait)
+                    except JobStoreUnavailable:
+                        await websocket.close(code=SocketRules.try_again_later)
             tasks.cancel_scope.cancel()
 
         tasks.start_soon(forward)

@@ -12,8 +12,8 @@ from app.application.capabilities import JobStore
 from app.application.jobs import JobResult
 from app.bootstrap import Application
 from app.domain import ImageDecodeFailed, ModelUnavailable, UploadTooLarge
-from app.infrastructure.imaging.imaging import decode_image
-from app.interfaces.http.constants import Message
+from app.infrastructure.imaging.image_codec import decode_image
+from app.interfaces.http.failure_constants import Message
 from app.interfaces.http.schemas import SegmentSchema
 from app.settings import Settings
 
@@ -47,7 +47,7 @@ def application_of(request: Request) -> Application:
     wired: Application | None = request.app.state.application
     if wired is None:
         raise ModelUnavailable(
-            model=settings_of(request).default_segmenter,
+            model=settings_of(request).segmenter,
             detail=Message.models_loading,
         )
     return wired
