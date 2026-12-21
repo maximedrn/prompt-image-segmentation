@@ -24,12 +24,17 @@ from transformers.models.sam2.modeling_sam2 import (
     Sam2ImageSegmentationOutput,
 )
 
+from app.application.policies import CompilationMode
 from app.domain import (
     MaskArray,
     MaskValues,
     ModelUnavailable,
     PixelBox,
     SourceImage,
+)
+from app.infrastructure.inference.compiler import (
+    compile_and_warm,
+    warm_refiner,
 )
 from app.infrastructure.inference.constants import (
     Checkpoints,
@@ -145,9 +150,13 @@ class Sam2MaskRefiner:
             return predicted.cpu(), original_sizes.cpu(), scores
 
 
-def load_refiner() -> Sam2MaskRefiner:
+def load_refiner(
+    compilation: CompilationMode = CompilationMode.EAGER,
+) -> Sam2MaskRefiner:
     """Build the refiner, downloading its weights if needed.
 
+    :param compilation: Accelerator compilation policy.
+    :type compilation: app.application.policies.CompilationMode
     :returns: A ready refiner bound to the process-wide device.
     :rtype: Sam2MaskRefiner
     :raises app.domain.errors.ModelUnavailable: If the weights cannot be
@@ -171,7 +180,14 @@ def load_refiner() -> Sam2MaskRefiner:
         ),
     )
     placed: Sam2Model = place(model)
-    return Sam2MaskRefiner(model=placed, processor=processor)
+    refiner = Sam2MaskRefiner(model=placed, processor=processor)
+    compile_and_warm(
+        placed,
+        compilation,
+        partial(warm_refiner, refiner),
+        Checkpoints.sam.repository,
+    )
+    return refiner
 
 
 __all__: list[str] = ["Sam2MaskRefiner", "load_refiner"]

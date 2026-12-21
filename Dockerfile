@@ -47,7 +47,6 @@ RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
     && uv pip install --index "${TORCH_INDEX_URL}" \
         --index-strategy unsafe-best-match --requirement /tmp/accelerator.txt \
     && rm /tmp/accelerator.txt \
-    && rm -rf "${VIRTUAL_ENV}"/lib/python*/site-packages/torch/include \
     && find "${VIRTUAL_ENV}" -name "*.a" -delete
 
 # The accelerator layer supplies torch, torchvision, and their dependencies.
@@ -123,11 +122,15 @@ ENV DEBIAN_FRONTEND=noninteractive \
     ENABLE_UI=${ENABLE_UI} \
     PYTHONPATH=/app \
     HF_HOME=/var/cache/huggingface \
+    TORCHINDUCTOR_CACHE_DIR=/var/cache/torch/inductor \
+    TRITON_CACHE_DIR=/var/cache/torch/triton \
+    CUDA_CACHE_PATH=/var/cache/torch/cuda \
     # Keeps the caching allocator from fragmenting, which is worth a few
     # hundred megabytes of headroom against the VRAM budget.
     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
-# opencv-python-headless still links glib; curl backs the health probe.
+# OpenCV links glib, curl backs the health probe, and the optional model
+# compiler needs a host C/C++ toolchain when it generates a new kernel.
 # The cache directory is created and owned here because Docker seeds a
 # fresh named volume from the image, and a missing directory yields a
 # root-owned volume the unprivileged user cannot write to.
@@ -138,12 +141,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
-        libglib2.0-0 curl ca-certificates \
+        libglib2.0-0 curl ca-certificates gcc g++ libc6-dev \
     && groupadd --system --gid 1000 segmentation \
     && useradd --system --uid 1000 --gid segmentation --create-home \
         segmentation \
-    && mkdir -p "${HF_HOME}" \
-    && chown segmentation:segmentation "${HF_HOME}"
+    && mkdir -p "${HF_HOME}" "${TORCHINDUCTOR_CACHE_DIR}" \
+        "${TRITON_CACHE_DIR}" "${CUDA_CACHE_PATH}" \
+    && chown -R segmentation:segmentation "${HF_HOME}" /var/cache/torch
 
 WORKDIR /app
 

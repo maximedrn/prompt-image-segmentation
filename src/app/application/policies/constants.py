@@ -4,6 +4,15 @@ from enum import StrEnum, unique
 
 
 @unique
+class CompilationMode(StrEnum):
+    """Whether model inference is compiled, and how shapes are handled."""
+
+    EAGER = "eager"
+    AUTO = "auto"
+    DYNAMIC = "dynamic"
+
+
+@unique
 class JobBackend(StrEnum):
     """Where queued work is kept.
 
@@ -17,4 +26,4 @@ class JobBackend(StrEnum):
     MEMORY = "memory"
 
 
-__all__: list[str] = ["JobBackend"]
+__all__: list[str] = ["CompilationMode", "JobBackend"]

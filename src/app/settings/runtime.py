@@ -5,6 +5,7 @@ from typing import Self, final
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application.policies import (
+    CompilationMode,
     DetectionPolicy,
     FacePolicy,
     JobBackend,
@@ -38,6 +39,14 @@ class Settings(BaseModel):
         default=Defaults.UI_MOUNT_PATH, alias=EnvVar.UI_MOUNT_PATH
     )
     segmenter: str = Field(default=Defaults.SEGMENTER, alias=EnvVar.SEGMENTER)
+    detector_compilation: CompilationMode = Field(
+        default=Defaults.DETECTOR_COMPILATION,
+        alias=EnvVar.DETECTOR_COMPILATION,
+    )
+    refiner_compilation: CompilationMode = Field(
+        default=Defaults.REFINER_COMPILATION,
+        alias=EnvVar.REFINER_COMPILATION,
+    )
     detection_score_threshold: float = Field(
         default=Defaults.DETECTION_SCORE_THRESHOLD,
         alias=EnvVar.DETECTION_SCORE_THRESHOLD,

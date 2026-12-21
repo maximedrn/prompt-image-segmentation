@@ -44,6 +44,23 @@ docker compose --profile [cuda|rocm|cpu] up --build -d
 # Documentation: http://localhost:7860/docs
 ```
 
+CUDA and ROCm can compile the model forwards during startup. Set the desired
+mode for each model in `config/config.yaml`:
+
+```yaml
+models:
+  detector_compilation: auto
+  refiner_compilation: auto
+```
+
+`eager` disables compilation, `auto` lets PyTorch generalize shapes after a
+guard failure, and `dynamic` requests `dynamic=True` from the start. The
+service warms the selected models with several input shapes before readiness.
+The named `torch-cache` volume retains Inductor and Triton artifacts across
+container recreations. A cold compile can take several minutes, and new input
+shapes may still require compilation. A compiler failure restores eager
+inference for the affected model.
+
 ### Hugging Face Space
 
 ### Development

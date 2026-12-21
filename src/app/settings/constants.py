@@ -7,7 +7,7 @@ instance, and the annotation is what says so.
 from enum import StrEnum, unique
 from typing import ClassVar, Literal, final
 
-from app.application.policies import JobBackend
+from app.application.policies import CompilationMode, JobBackend
 
 
 @unique
@@ -33,6 +33,8 @@ class EnvVar:
     ENABLE_UI: ClassVar[str] = "ENABLE_UI"
     UI_MOUNT_PATH: ClassVar[str] = "UI_MOUNT_PATH"
     SEGMENTER: ClassVar[str] = "SEGMENTER"
+    DETECTOR_COMPILATION: ClassVar[str] = "DETECTOR_COMPILATION"
+    REFINER_COMPILATION: ClassVar[str] = "REFINER_COMPILATION"
     DETECTION_SCORE_THRESHOLD: ClassVar[str] = "DETECTION_SCORE_THRESHOLD"
     TEXT_SCORE_THRESHOLD: ClassVar[str] = "TEXT_SCORE_THRESHOLD"
     MASK_PADDING_PERCENTAGE: ClassVar[str] = "MASK_PADDING_PERCENTAGE"
@@ -71,6 +73,8 @@ class Defaults:
     ENABLE_UI: ClassVar[bool] = False
     UI_MOUNT_PATH: ClassVar[str] = "/"
     SEGMENTER: ClassVar[str] = "sam_dino"
+    DETECTOR_COMPILATION: ClassVar[CompilationMode] = CompilationMode.EAGER
+    REFINER_COMPILATION: ClassVar[CompilationMode] = CompilationMode.EAGER
 
     DETECTION_SCORE_THRESHOLD: ClassVar[float] = 0.3
     TEXT_SCORE_THRESHOLD: ClassVar[float] = 0.25

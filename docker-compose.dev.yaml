@@ -31,6 +31,7 @@ x-app-common: &app-common
     # cache handles download atomicity and digest checks itself.
     - ${SEGMENTATION_CONFIG_DIRECTORY:-./config}:/app/config:ro
     - hf-cache:/var/cache/huggingface
+    - torch-cache:/var/cache/torch
   healthcheck:
     # Readiness, not liveness: answers 200 only once both models are
     # resident, which keeps traffic away during a cold download.
@@ -44,9 +45,10 @@ x-app-common: &app-common
     interval: 15s
     timeout: 5s
     retries: 3
-    # Has to cover a cold weight download; start_interval keeps the probe
+    # Covers a cold weight download and optional model compilation.
+    # start_interval keeps the probe
     # frequent so the service flips healthy as soon as it is ready.
-    start_period: ${MODEL_DOWNLOAD_GRACE:-15m}
+    start_period: ${MODEL_DOWNLOAD_GRACE:-30m}
     start_interval: 5s
 
 # Local tags, unqualified so nothing can push them by accident, and
@@ -129,3 +131,4 @@ services:
 
 volumes:
   hf-cache: {}
+  torch-cache: {}

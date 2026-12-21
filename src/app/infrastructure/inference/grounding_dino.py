@@ -20,8 +20,12 @@ from transformers.models.grounding_dino.modeling_grounding_dino import (
 )
 from transformers.processing_utils import ImagesKwargs
 
-from app.application.policies import DetectionPolicy
+from app.application.policies import CompilationMode, DetectionPolicy
 from app.domain import PixelBox, Prompt, SourceImage
+from app.infrastructure.inference.compiler import (
+    compile_and_warm,
+    warm_detector,
+)
 from app.infrastructure.inference.constants import (
     Checkpoints,
     DetectorDefaults,
@@ -132,11 +136,16 @@ class GroundingDinoDetector:
         return boxes, tuple(score_values)
 
 
-def load_detector(policy: DetectionPolicy) -> GroundingDinoDetector:
+def load_detector(
+    policy: DetectionPolicy,
+    compilation: CompilationMode = CompilationMode.EAGER,
+) -> GroundingDinoDetector:
     """Build the detector, downloading its weights if needed.
 
     :param policy: Score thresholds for the adapter.
     :type policy: app.application.policies.DetectionPolicy
+    :param compilation: Accelerator compilation policy.
+    :type compilation: app.application.policies.CompilationMode
     :returns: A ready detector bound to the process-wide device.
     :rtype: GroundingDinoDetector
     :raises app.domain.errors.ModelUnavailable: If the weights cannot be
@@ -161,9 +170,16 @@ def load_detector(policy: DetectionPolicy) -> GroundingDinoDetector:
         ),
     )
     placed: GroundingDinoForObjectDetection = place(model)
-    return GroundingDinoDetector(
+    detector = GroundingDinoDetector(
         model=placed, processor=processor, policy=policy
     )
+    compile_and_warm(
+        placed,
+        compilation,
+        partial(warm_detector, detector),
+        Checkpoints.grounding_dino.repository,
+    )
+    return detector
 
 
 __all__: list[str] = ["GroundingDinoDetector", "load_detector"]

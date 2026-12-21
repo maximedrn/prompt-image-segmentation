@@ -89,8 +89,10 @@ def build(settings: Settings) -> Application:
     # Annotated as the capability, not the concrete class: supply()
     # infers Need[T] from the declared type, and a structural match
     # would otherwise degrade to Need[object].
-    detector: ObjectDetector = load_detector(settings.detection_policy())
-    refiner: MaskRefiner = load_refiner()
+    detector: ObjectDetector = load_detector(
+        settings.detection_policy(), settings.detector_compilation
+    )
+    refiner: MaskRefiner = load_refiner(settings.refiner_compilation)
     dilator: MaskDilator = OpenCvMaskDilator()
     policy: SegmentationPolicy = settings.segmentation_policy()
 

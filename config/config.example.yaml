@@ -11,6 +11,10 @@ ui:
 models:
   # Choose the detection and segmentation backend and its score thresholds.
   segmenter: sam_dino
+  # eager, auto (automatic dynamic shapes), or dynamic (dynamic=True).
+  # Compiled GPU models are warmed before the service becomes ready.
+  detector_compilation: auto
+  refiner_compilation: auto
   detection_score_threshold: 0.3
   text_score_threshold: 0.25
   face_score_threshold: 0.8

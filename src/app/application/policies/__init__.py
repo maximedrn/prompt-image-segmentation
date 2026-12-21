@@ -1,5 +1,6 @@
 """Narrow policy value objects."""
 
+from app.application.policies.constants import CompilationMode
 from app.application.policies.jobs import JobBackend, JobPolicy, WebhookPolicy
 from app.application.policies.segmentation import (
     DetectionPolicy,
@@ -12,6 +13,7 @@ from app.application.policies.segmentation import (
 from app.application.policies.transport import RateLimitPolicy, UploadPolicy
 
 __all__: list[str] = [
+    "CompilationMode",
     "DetectionPolicy",
     "FacePolicy",
     "JobBackend",

@@ -65,6 +65,8 @@ PUBLIC_SECTIONS: Final[dict[str, dict[str, str]]] = {
     "ui": {"enabled": EnvVar.ENABLE_UI, "path": EnvVar.UI_MOUNT_PATH},
     "models": {
         "segmenter": EnvVar.SEGMENTER,
+        "detector_compilation": EnvVar.DETECTOR_COMPILATION,
+        "refiner_compilation": EnvVar.REFINER_COMPILATION,
         "detection_score_threshold": EnvVar.DETECTION_SCORE_THRESHOLD,
         "text_score_threshold": EnvVar.TEXT_SCORE_THRESHOLD,
         "face_score_threshold": EnvVar.FACE_SCORE_THRESHOLD,

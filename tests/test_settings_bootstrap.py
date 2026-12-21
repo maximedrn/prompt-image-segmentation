@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from requests import PreparedRequest, Response
 
+from app.application.policies import CompilationMode
 from app.settings import Settings
 from app.settings.constants import Defaults, EnvVar
 from app.settings.loader import load_settings
@@ -22,6 +23,7 @@ from app.settings.sources.infisical import read_infisical
 
 _YAML: Final[str] = (
     "security: { auth: basic }\nqueue: { backend: memory, max_depth: 23 }\n"
+    "models: { detector_compilation: auto, refiner_compilation: dynamic }\n"
 )
 _USERNAME: Final[str] = "fixture-vault-username"
 _PASSWORD: Final[str] = "fixture-vault-password"
@@ -86,6 +88,8 @@ def test_local_uses_yaml_and_dotenv(
     settings: Settings = load_settings()
     assert settings.job_max_queue_depth == _QUEUE_DEPTH
     assert settings.dilation_percentage == Defaults.DILATION_PERCENTAGE
+    assert settings.detector_compilation is CompilationMode.AUTO
+    assert settings.refiner_compilation is CompilationMode.DYNAMIC
     assert settings.segmentation_username == _USERNAME
     assert settings.segmentation_password == _PASSWORD
 
@@ -130,6 +134,8 @@ def test_vault_loads_one_scope_and_uses_its_yaml(
     )
     settings: Settings = load_settings()
     assert settings.job_max_queue_depth == _QUEUE_DEPTH
+    assert settings.detector_compilation is CompilationMode.AUTO
+    assert settings.refiner_compilation is CompilationMode.DYNAMIC
     assert settings.segmentation_password == _PASSWORD
     assert settings.webhook_signing_secret == _SIGNING
     assert len(requests) == _REQUEST_COUNT

@@ -127,6 +127,29 @@ class RefinerDefaults:
 
 
 @final
+class CompilationDefaults:
+    """Synthetic inputs and log messages for accelerator warmup."""
+
+    detector_inputs: ClassVar[tuple[tuple[int, int, str], ...]] = (
+        (600, 1066, "person. shirt. face."),
+        (640, 1024, "person. shirt. face. shoes."),
+    )
+    refiner_size: ClassVar[tuple[int, int]] = (640, 1024)
+    refiner_boxes: ClassVar[tuple[tuple[int, int, int, int], ...]] = (
+        (64, 64, 256, 256),
+        (320, 64, 512, 256),
+        (64, 320, 256, 512),
+    )
+    refiner_counts: ClassVar[tuple[int, ...]] = (2, 3, 1)
+    warming: ClassVar[str] = "Warming compiled %s (%s)"
+    warmed: ClassVar[str] = "Compiled %s is ready"
+    fallback: ClassVar[str] = (
+        "Compilation failed for %s; using eager inference"
+    )
+    unsupported: ClassVar[str] = "Compilation skipped for %s on %s"
+
+
+@final
 @dataclass(frozen=True, slots=True)
 class FaceDetectorDefaults:
     """Fixed arguments of the YuNet detector.
@@ -204,6 +227,7 @@ __all__: list[str] = [
     "InferenceText",
     "TensorKey",
     "Checkpoints",
+    "CompilationDefaults",
     "CudaAllocator",
     "DetectorDefaults",
     "FaceDetectorDefaults",
