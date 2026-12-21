@@ -34,7 +34,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ui = ["gradio>=6.32.0,<7"]
+ui = ["gradio>=6.34.0,<7"]
 
 [dependency-groups]
 dev = [
